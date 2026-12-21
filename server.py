@@ -335,8 +335,8 @@ background:#25d366;color:#07301b;font-size:16px;font-weight:800}
 #err{color:#f15c6d;min-height:20px;font-size:14px}
 </style></head><body>
 <form class="card" id="f"><h1>💬 ChatgenZ</h1>
-<p>Masukkan PIN dashboard. PIN tampil di jendela run.bat dan panel
-“Buka di HP” pada PC.</p>
+<p>Masukkan PIN dashboard. PIN tampil di jendela run.bat / Termux dan
+panel “Buka di HP” pada PC.</p>
 <input id="pin" inputmode="numeric" autocomplete="one-time-code"
 maxlength="6" placeholder="••••••" autofocus>
 <div id="err"></div><button type="submit">Masuk</button></form>
@@ -552,10 +552,23 @@ def ensure_wa_deps():
         return False
 
 
+_wa_start_lock = threading.Lock()
+
+
 def start_wa_bridge():
-    """Nyalakan wa/bridge.js tersembunyi bila belum jalan."""
+    """Nyalakan wa/bridge.js tersembunyi bila belum jalan.
+
+    Dikunci agar thread awal server dan proxy yang gagal menghubungi
+    bridge tidak men-spawn dua bridge sekaligus (pidfile tertimpa dan
+    satu bridge yatim tertinggal di port 1879, terasa di Termux).
+    """
     if os.environ.get("CHATGENZ_NO_WA"):
         return
+    with _wa_start_lock:
+        _start_wa_bridge_locked()
+
+
+def _start_wa_bridge_locked():
     if port_listening(WA_PORT):
         return
     node = shutil.which("node")
@@ -578,6 +591,13 @@ def start_wa_bridge():
         with open(WA_PID_FILE, "w", encoding="utf-8") as fh:
             fh.write(str(proc.pid))
         log("Jembatan WhatsApp dinyalakan (PID %s)." % proc.pid)
+        # Tunggu bridge benar-benar mendengar sebelum melepas kunci:
+        # Node butuh beberapa detik, dan tanpa ini pemanggil berikutnya
+        # melihat port masih kosong lalu men-spawn bridge kedua.
+        for _ in range(75):
+            if port_listening(WA_PORT) or proc.poll() is not None:
+                break
+            time.sleep(0.2)
     except Exception as exc:
         log("Jembatan WhatsApp gagal dinyalakan: %r" % (exc,))
 
@@ -803,7 +823,7 @@ class Handler(SimpleHTTPRequestHandler):
             threading.Thread(target=start_wa_bridge, daemon=True).start()
             self.send_json(503, {
                 "ok": False,
-                "error": "WhatsApp belum siap. Jalankan run.bat lagi.",
+                "error": "WhatsApp belum siap. Jalankan run.bat (PC) atau run-termux.sh (HP) lagi.",
             })
             return
         self.send_response(code)

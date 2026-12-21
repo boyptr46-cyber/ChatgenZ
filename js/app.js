@@ -2481,7 +2481,24 @@
         "<li>Scan QR Tailscale di atas pakai HP, masukkan PIN.</li></ol>" +
         "<p>Satu WiFi di rumah tidak perlu Tailscale, cukup scan QR WiFi. " +
         "PC harus tetap menyala. Jangan forward port 1878 ke internet; " +
-        "PIN jangan dibagikan ke orang lain.</p>";
+        "PIN jangan dibagikan ke orang lain.</p>" +
+        "<strong>Jalan di HP sendiri lewat Termux (tanpa PC):</strong>" +
+        "<ol><li>Pasang <strong>Termux dari F-Droid</strong> " +
+        "(jangan versi Play Store).</li>" +
+        "<li>Di Termux tempel satu baris ini lalu Enter:<br>" +
+        "<code>curl -fsSL https://raw.githubusercontent.com/" +
+        "boyptr46-cyber/ChatgenZ/main/install-termux.sh | bash</code></li>" +
+        "<li>Buka <strong>Chrome Android</strong> ke " +
+        "<strong>http://localhost:1878</strong> (bebas PIN di HP ini), " +
+        "lalu menu titik tiga ⋮ → Pasang aplikasi / Tambahkan ke " +
+        "layar utama.</li>" +
+        "<li>Lain kali jalankan <code>bash ~/ChatgenZ/run-termux.sh</code> " +
+        "di Termux; berhenti dengan " +
+        "<code>bash ~/ChatgenZ/stop-termux.sh</code>.</li></ol>" +
+        "<p>Data dan sesi WhatsApp versi Termux tersimpan di HP, " +
+        "terpisah dari PC, dan PC tidak perlu menyala. Termux harus " +
+        "tetap jalan di latar: izinkan latar dan matikan penghemat " +
+        "baterai untuk Termux agar Android tidak menghentikannya.</p>";
       wrap.appendChild(guide);
       if (deferredInstallPrompt) {
         const installBtn = document.createElement("button");

@@ -77,6 +77,23 @@ Batas jujurnya: Chrome hanya mengizinkan pemasangan penuh dari alamat **HTTPS** 
 
 Untuk menghentikan server dan jembatan WhatsApp tersembunyi itu, jalankan **`stop.bat`** — hanya proses di port 1878 dan 1879 yang ditutup, sesi login tidak dihapus.
 
+### Jalan di HP Android sendiri lewat Termux (tanpa PC)
+
+ChatgenZ juga bisa jalan **di HP Android itu sendiri** lewat **Termux**, seperti voice clone yang jalan di Termux lalu dibuka dari Chrome Android: server dan jembatan WhatsApp ada di HP, dashboard dibuka di `http://localhost:1878`, data dan sesi WhatsApp tersimpan di folder `ChatgenZ/data` **di HP, terpisah dari PC**, dan PC tidak perlu menyala. Di HP ini sendiri bebas PIN karena server hanya mendengar `127.0.0.1` (tidak terbuka ke WiFi/internet). Karena alamatnya localhost, Chrome Android mengizinkan pemasangan PWA penuh: menu titik tiga ⋮ → Pasang aplikasi / Tambahkan ke layar utama.
+
+1. Pasang **Termux dari F-Droid** (versi Play Store sudah lama tidak diperbarui, jangan pakai itu).
+2. Buka Termux, tempel **satu baris** ini lalu Enter — paket git/python/nodejs dipasang, repo diambil ke `~/ChatgenZ`, dependensi WhatsApp dipasang, lalu server langsung dijalankan:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/boyptr46-cyber/ChatgenZ/main/install-termux.sh | bash
+   ```
+
+3. Buka **Chrome Android** ke **http://localhost:1878**, lalu menu titik tiga ⋮ → **Pasang aplikasi / Tambahkan ke layar utama** agar ikonnya berdiri sendiri seperti aplikasi biasa.
+4. Di dashboard klik **📱 Akun WhatsApp**, Hubungkan tiap akun dan scan QR dari WhatsApp nomor itu — sesinya tersimpan di HP ini, terpisah dari sesi di PC.
+5. Lain kali cukup jalankan `bash ~/ChatgenZ/run-termux.sh` di Termux (update GitHub ditarik dulu bila ada, server + bridge jalan di latar, alamat dan PIN bila ada ditampilkan). Berhenti: `bash ~/ChatgenZ/stop-termux.sh` — sesi WhatsApp tidak dihapus.
+
+Catatan jujur: **Termux harus tetap jalan di latar** selama dashboard dipakai. Penghemat baterai Android bisa menghentikan Termux (dashboard lalu tidak bisa dibuka sampai `run-termux.sh` dijalankan lagi): izinkan Termux jalan di latar, matikan penghemat baterai/optimasi baterai untuk Termux, dan kunci notifikasi Termux bila HP menyediakan pilihan itu. Skrip juga meminta `termux-wake-lock` bila Termux:API terpasang.
+
 Update juga bisa dari dalam aplikasi: tombol "🔄 Cek update" mengecek GitHub tiap 15 detik (perbandingan commit, semua file) dan berubah kuning "⬆️ Update sekarang" bila ada versi baru. Klik tombol itu kapan saja — saat abu-abu ia mengecek saat itu juga lalu langsung update bila ada versi baru, saat kuning ia langsung update. Server menutup dirinya, menarik update dari GitHub, menyala lagi tersembunyi, dan halaman memuat ulang otomatis.
 
 Cara lain: buka `index.html` langsung di browser, atau jalankan server statis lokal:
@@ -103,5 +120,8 @@ wa/bridge.js    # jembatan WhatsApp banyak akun (Baileys) di 127.0.0.1:1879
 package.json    # dependensi Node jembatan WhatsApp
 run.bat         # tutup server lama, auto update GitHub, npm install sekali, jalankan tersembunyi
 stop.bat        # hentikan server (1878) dan jembatan WhatsApp (1879)
+install-termux.sh # install sekali jalan di Termux Android (pkg, clone, npm install, jalankan)
+run-termux.sh   # update GitHub lalu jalankan server+bridge di latar, localhost:1878 bebas PIN
+stop-termux.sh  # hentikan ChatgenZ di Termux, sesi WhatsApp tidak dihapus
 data/           # sesi login WhatsApp + riwayat chat lokal (di-gitignore, jangan di-push)
 ```
