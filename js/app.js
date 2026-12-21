@@ -55,7 +55,8 @@
       if (Array.isArray(parsed) && parsed.length &&
           parsed.every(a => a && a.id && a.name)) {
         return parsed.map(a => ({ id: String(a.id), name: String(a.name),
-          phone: a.phone ? String(a.phone) : null }));
+          phone: a.phone ? String(a.phone) : null,
+          ownJids: Array.isArray(a.ownJids) ? a.ownJids.map(String) : [] }));
       }
     } catch (e) { /* pakai bawaan */ }
     return [
@@ -68,7 +69,10 @@
   // Samakan daftar akun + label chat dengan nama terbaru dari bridge.
   function syncWaAccounts(accounts) {
     if (!Array.isArray(accounts) || !accounts.length) return;
-    const next = accounts.map(a => ({ id: a.id, name: a.name, phone: a.phone || null }));
+    const next = accounts.map(a => ({
+      id: a.id, name: a.name, phone: a.phone || null,
+      ownJids: Array.isArray(a.ownJids) ? a.ownJids : []
+    }));
     const listChanged = JSON.stringify(next) !== JSON.stringify(WA_ACCOUNTS);
     WA_ACCOUNTS = next;
     try { localStorage.setItem(WA_ACCOUNTS_KEY, JSON.stringify(WA_ACCOUNTS)); } catch (e) { /* abaikan */ }
@@ -1501,18 +1505,28 @@
   // JID nomor akun WhatsApp sendiri, untuk menyaring alamat sendiri
   // dari alias percakapan orang lain. Alamat sendiri yang ikut
   // tersimpan adalah penyebab balasan terkirim ke nomor pribadi.
+  function ownWaJids(accountId) {
+    const defs = [
+      WA_ACCOUNTS.find(a => a.id === accountId),
+      waAccountsState.find(a => a.id === accountId)
+    ].filter(Boolean);
+    const out = new Set();
+    defs.forEach(def => {
+      const digits = def.phone ? String(def.phone).replace(/\D/g, "") : "";
+      if (digits) out.add(digits + "@s.whatsapp.net");
+      (def.ownJids || []).forEach(jid => out.add(normalizeWaJid(jid)));
+    });
+    return out;
+  }
   function ownWaJid(accountId) {
-    const def = WA_ACCOUNTS.find(a => a.id === accountId) ||
-      waAccountsState.find(a => a.id === accountId);
-    const digits = def && def.phone ? String(def.phone).replace(/\D/g, "") : "";
-    return digits ? digits + "@s.whatsapp.net" : null;
+    return [...ownWaJids(accountId)]
+      .find(jid => jid.endsWith("@s.whatsapp.net")) || null;
   }
   function waDestinationJid(contact) {
     return normalizeWaJid(contact.waPeerJid || contact.waJid || "");
   }
   function waDestinationIsOwn(contact) {
-    const own = ownWaJid(contact.waAccountId);
-    return !!own && waDestinationJid(contact) === own;
+    return ownWaJids(contact.waAccountId).has(waDestinationJid(contact));
   }
   // Nomor tujuan ringkas tersamar: cukup dikenali Noah sebagai nomor
   // dia, bukan nomor sendiri, tanpa menampilkan nomor penuh.
@@ -1531,7 +1545,13 @@
   // baselineSeq: pesan dengan seq <= baseline adalah riwayat lama
   // (history sync / muatan pertama), tidak dihitung belum dibaca.
   let waBaselineSeq = null;
-  function mergeWaMessages(messages, isOwnSend, baselineSeq) {
+  let waBootId = null;
+  let waPollInFlight = false;
+  function waContactAliases(contact) {
+    return [contact.waJid, contact.waPeerJid, ...(contact.waAliases || [])]
+      .map(normalizeWaJid).filter(Boolean);
+  }
+  function mergeWaMessages(messages, isOwnSend, baselineSeq, initialLoad) {
     let changed = false;
     let activeChanged = false;
     (messages || []).forEach(m => {
@@ -1540,20 +1560,23 @@
         m.jid = normalizeWaJid(m.jid);
         // Percakapan yang sama bisa dikenal sebagai @lid di kontak lama
         // dan nomor telepon di pesan baru (atau sebaliknya): cocokkan
-        // lewat semua alias agar tidak jadi dua chat dan balasan tidak
-        // ditolak guard bridge.
+        // lewat semua alias yang pernah tersimpan di kontak, bukan
+        // hanya waJid/waPeerJid terakhir. Alamat akun sendiri (nomor
+        // DAN LID) disaring agar tidak menggabungkan chat orang lain
+        // ke chat sendiri.
+        const ownJids = ownWaJids(m.accountId);
         const ownJid = ownWaJid(m.accountId);
         const aliasSet = new Set(
-          [m.jid, m.peerJid, ...(m.aliases || [])].map(normalizeWaJid)
-            .filter(a => a && (m.selfChat || a !== ownJid)));
+          [m.jid, m.peerJid, m.remoteJid, ...(m.aliases || [])]
+            .map(normalizeWaJid)
+            .filter(a => a && (m.selfChat || !ownJids.has(a))));
         const sameWa = c => c.waAccountId === m.accountId && c.waJid &&
-          (aliasSet.has(normalizeWaJid(c.waJid)) ||
-           (c.waPeerJid && aliasSet.has(normalizeWaJid(c.waPeerJid))));
+          waContactAliases(c).some(a => aliasSet.has(a));
         const contactJid = [...aliasSet].find(a => a.endsWith("@s.whatsapp.net")) ||
           normalizeWaJid(m.peerJid || "") || m.jid;
         const contactId = "wa:" + m.accountId + ":" + contactJid;
         let contact = CONTACTS.find(c => c.id === contactId) || CONTACTS.find(sameWa);
-        const inDeleted = !contact &&
+        let inDeleted = !contact &&
           (deletedChats.find(c => c.id === contactId) || deletedChats.find(sameWa));
         if (inDeleted) contact = inDeleted;
         const accountName = (WA_ACCOUNTS.find(a => a.id === m.accountId) || {}).name ||
@@ -1570,6 +1593,7 @@
             waAccountName: accountName,
             waJid: m.jid,
             waPeerJid: m.peerJid || null,
+            waAliases: [...aliasSet],
             waSelfChat: m.selfChat === true,
             unread: 0,
             messages: []
@@ -1582,49 +1606,98 @@
         contact.channel = "whatsapp";
         contact.waAccountId = m.accountId;
         contact.waAccountName = accountName;
+        contact.waAliases = [...new Set([
+          ...waContactAliases(contact), ...aliasSet
+        ].filter(a => m.selfChat || contact.waSelfChat || !ownJids.has(a)))];
         // Alamat lawan bicara ditetapkan pesan MASUK; pesan keluar
         // dari HP tidak menimpanya. Nomor akun sendiri tidak pernah
         // dipilih sebagai alamat chat orang lain.
         if (m.peerJid && (!m.fromMe || !contact.waPeerJid ||
-            normalizeWaJid(contact.waPeerJid) === ownJid)) {
+            ownJids.has(normalizeWaJid(contact.waPeerJid)))) {
           contact.waPeerJid = normalizeWaJid(m.peerJid);
         }
         if (m.selfChat) contact.waSelfChat = true;
-        else if (contact.waPeerJid && normalizeWaJid(contact.waPeerJid) !== ownJid) {
+        else if (contact.waPeerJid && !ownJids.has(normalizeWaJid(contact.waPeerJid))) {
           contact.waSelfChat = false;
         }
         const pnAlias = [...aliasSet].find(a =>
-          a.endsWith("@s.whatsapp.net") && a !== ownJid);
+          a.endsWith("@s.whatsapp.net") && !ownJids.has(a));
         contact.waJid = pnAlias ||
-          (m.jid !== ownJid ? m.jid : contact.waPeerJid) || m.jid;
+          (!ownJids.has(m.jid) ? m.jid : contact.waPeerJid) || m.jid;
         if (!m.fromMe && m.pushName &&
             (contact.name === waPhoneOf(m.jid) || contact.name === "Kontak WhatsApp")) {
           contact.name = m.pushName;
         }
-        const existing = contact.messages.find(x => x.waId === m.id);
-        const isNew = !existing;
+        // Gabungkan chat duplikat yang terlanjur terpisah karena alamat
+        // berubah LID<->nomor. Tanpa ini pesan kedua tampak membuat
+        // chat pertama hilang: isinya pindah ke kontak lain.
+        const duplicates = CONTACTS.concat(deletedChats).filter(c =>
+          c !== contact && c.waAccountId === m.accountId && c.waJid &&
+          waContactAliases(c).some(a => contact.waAliases.includes(a)));
+        duplicates.forEach(other => {
+          (other.messages || []).forEach(oldMsg => {
+            if (!contact.messages.some(x => x.waId === oldMsg.waId)) {
+              contact.messages.push(oldMsg);
+            }
+          });
+          contact.unread = (contact.unread || 0) + (other.unread || 0);
+          contact.waAliases = [...new Set([
+            ...contact.waAliases, ...waContactAliases(other)
+          ].filter(a => contact.waSelfChat || !ownJids.has(a)))];
+          if (!contact.waPeerJid && other.waPeerJid) contact.waPeerJid = other.waPeerJid;
+          const ci = CONTACTS.indexOf(other);
+          if (ci !== -1) CONTACTS.splice(ci, 1);
+          const di = deletedChats.indexOf(other);
+          if (di !== -1) deletedChats.splice(di, 1);
+          if (activeId === other.id) {
+            activeId = contact.id;
+            activeChanged = true;
+          }
+          if (inDeleted === other) inDeleted = null;
+          changed = true;
+        });
+        contact.messages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+
+        const waId = m.waMessageId || m.id;
+        let existing = contact.messages.find(x =>
+          x.waId === m.id || (waId && x.waMessageId === waId &&
+            (x.from === "me") === !!m.fromMe));
+        let isNew = !existing;
         if (existing) {
-          // Placeholder dekripsi yang kini terbaca: perbarui isinya.
-          // Status centang yang naik (terkirim/diterima/dibaca/gagal)
-          // juga diperbarui agar bubble tidak berbohong.
           let touched = false;
           if (existing.text !== m.text) { existing.text = m.text; touched = true; }
-          if (m.deliveryStatus && existing.deliveryStatus !== m.deliveryStatus) {
-            existing.deliveryStatus = m.deliveryStatus;
-            existing.read = m.deliveryStatus === "read";
-            existing.failed = m.deliveryStatus === "failed";
-            if (existing.failed) existing.failReason = "WhatsApp melaporkan pesan gagal terkirim.";
-            touched = true;
-          }
-          if (touched) {
-            changed = true;
-            if (contact.id === activeId) activeChanged = true;
+          if ((existing.from === "me") !== !!m.fromMe) {
+            // Tabrakan ID beda arah: jangan timpa pesan lama.
+            existing = null;
+            isNew = true;
           } else {
-            return;
+            existing.waId = m.id;
+            existing.waMessageId = waId;
+            if (m.timestamp && existing.ts !== m.timestamp) {
+              existing.ts = m.timestamp;
+              existing.time = waTimeLabel(m.timestamp);
+              existing.date = waDateLabel(m.timestamp);
+              touched = true;
+            }
+            if (m.deliveryStatus && existing.deliveryStatus !== m.deliveryStatus) {
+              existing.deliveryStatus = m.deliveryStatus;
+              existing.read = m.deliveryStatus === "read";
+              existing.failed = m.deliveryStatus === "failed";
+              if (existing.failed) existing.failReason = "WhatsApp melaporkan pesan gagal terkirim.";
+              touched = true;
+            }
+            if (touched) {
+              changed = true;
+              if (contact.id === activeId) activeChanged = true;
+            }
           }
-        } else {
+        }
+        if (!existing) {
+          const localId = contact.messages.some(x => x.waId === m.id)
+            ? m.id + "#" + (m.fromMe ? "out" : "in") : m.id;
           contact.messages.push({
-            waId: m.id,
+            waId: localId,
+            waMessageId: waId,
             from: m.fromMe ? "me" : "them",
             text: m.text,
             time: waTimeLabel(m.timestamp),
@@ -1639,12 +1712,12 @@
           contact.messages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
           changed = true;
         }
-        const isFresh = baselineSeq === null || baselineSeq === undefined ||
-          (m.seq || 0) > baselineSeq;
+        const recent = (m.timestamp || 0) > Date.now() - 6 * 3600000;
+        const isFresh = !initialLoad &&
+          (baselineSeq === null || baselineSeq === undefined ||
+           (m.seq || 0) > baselineSeq || recent);
         if (isNew && !m.fromMe && !isOwnSend && isFresh) {
-          // Riwayat lama dari history sync tidak membanjiri badge.
-          if (contact.id !== activeId &&
-              (m.timestamp || 0) > Date.now() - 6 * 3600000) {
+          if (contact.id !== activeId && recent) {
             contact.unread = (contact.unread || 0) + 1;
           }
           // Chat terhapus yang menerima pesan baru hidup lagi di Inbox,
@@ -1653,13 +1726,15 @@
             deletedChats.splice(deletedChats.indexOf(contact), 1);
             CONTACTS.unshift(contact);
           }
-          // Bila filter saluran/akun aktif menyembunyikan chat yang baru
-          // masuk, pindah filter ke akun itu agar pesannya terlihat.
+          // Filter/pencarian aktif tidak boleh menyembunyikan pesan
+          // yang baru masuk: pindah ke akun pengirim dan bersihkan
+          // pencarian yang tidak cocok.
           if ((activeChannel !== "all" && activeChannel !== "whatsapp") ||
               (activeAccount !== "all" && activeAccount !== m.accountId)) {
             activeChannel = "whatsapp";
             activeAccount = m.accountId;
           }
+          if (searchInput.value.trim()) searchInput.value = "";
         }
         // Percakapan aktif paling atas seperti WhatsApp.
         const idx = CONTACTS.indexOf(contact);
@@ -1680,17 +1755,37 @@
   }
 
   function pollWaMessages() {
+    if (waPollInFlight) return Promise.resolve();
+    waPollInFlight = true;
     return waFetch("/messages?since=" + waLastSeq)
       .then(data => {
         const first = waBaselineSeq === null;
+        const bootChanged = !!(data.bootId && waBootId && data.bootId !== waBootId);
+        if (data.bootId) waBootId = data.bootId;
         if (first) waBaselineSeq = data.seq || 0;
         if (data.messages && data.messages.length) {
-          mergeWaMessages(data.messages, false, waBaselineSeq);
+          mergeWaMessages(data.messages, false, waBaselineSeq, first);
         }
-        if (data.seq) waLastSeq = Math.max(waLastSeq, data.seq);
+        if (data.reset || (typeof data.seq === "number" && data.seq < waLastSeq)) {
+          // Seq server mundur: terima seq baru apa adanya. Math.max
+          // lama membuat polling menunggu seq yang tak tercapai dan
+          // pesan berikutnya tidak pernah tampil.
+          waLastSeq = data.seq || 0;
+          waBaselineSeq = Math.min(waBaselineSeq ?? waLastSeq, waLastSeq);
+        } else if (data.seq) {
+          waLastSeq = Math.max(waLastSeq, data.seq);
+        }
+        if (bootChanged && !data.reset) {
+          // Bridge baru menyala: ambil ulang riwayat tersimpan sekali
+          // agar pesan yang seq-nya terlewat saat bridge mati muncul.
+          waLastSeq = 0;
+          waPollInFlight = false;
+          return pollWaMessages();
+        }
         if (first) renderChatList(searchInput.value);
       })
-      .catch(() => { /* bridge belum jalan: dashboard tetap berfungsi */ });
+      .catch(() => { /* bridge belum jalan: dashboard tetap berfungsi */ })
+      .finally(() => { waPollInFlight = false; });
   }
 
   function refreshWaAccounts() {
@@ -1824,11 +1919,24 @@
         if (acc.stats) {
           const diag = document.createElement("div");
           diag.className = "wa-account-phone";
-          const total = (acc.stats.received || 0) + (acc.stats.imported || 0);
-          diag.textContent = "Pesan masuk: " + total +
-            (acc.storedMessages ? " · tersimpan " + acc.storedMessages : "") +
-            (acc.stats.lastMessageAt
-              ? " · terakhir " + waTimeLabel(acc.stats.lastMessageAt) : "");
+          const st = acc.stats;
+          const total = (st.received || 0) + (st.imported || 0);
+          diag.textContent = "Pesan masuk: " + (st.incoming ?? total) +
+            " · tersimpan " + (acc.storedMessages || 0) +
+            (st.lastIncomingAt
+              ? " · terakhir " + waTimeLabel(st.lastIncomingAt) +
+                (st.lastIncomingSource ? " (" + st.lastIncomingSource + ")" : "")
+              : " · belum ada pesan masuk terdeteksi") +
+            (st.duplicates ? " · duplikat " + st.duplicates : "") +
+            (st.skipped
+              ? " · dilewati " + st.skipped +
+                (st.lastSkipReason ? " (" + st.lastSkipReason + ")" : "")
+              : "") +
+            (st.lastHistoryAt
+              ? " · history " + waTimeLabel(st.lastHistoryAt) +
+                " " + (st.lastHistoryImported || 0) + "/" +
+                (st.lastHistoryOffered || 0)
+              : "");
           card.appendChild(diag);
         }
         if (acc.lastError) {
@@ -1951,6 +2059,27 @@
     }, 2000);
   }
   if (waAccountsBtn) waAccountsBtn.addEventListener("click", showWaAccounts);
+
+  // Dua tab dashboard terbuka bersamaan tidak boleh saling menimpa:
+  // tab yang menyimpan data terbaru memberi tahu tab lain lewat
+  // event storage, lalu tab lain memuat ulang kontaknya.
+  window.addEventListener("storage", e => {
+    if (e.key !== STORAGE_KEY || !e.newValue) return;
+    try {
+      const data = JSON.parse(e.newValue);
+      if (Array.isArray(data.contacts)) {
+        CONTACTS.length = 0;
+        data.contacts.forEach(c => { if (c && c.name) CONTACTS.push(c); });
+      }
+      if (Array.isArray(data.deletedChats)) {
+        deletedChats.length = 0;
+        data.deletedChats.forEach(c => { if (c && c.name) deletedChats.push(c); });
+      }
+      renderChatList(searchInput.value);
+      const contact = activeContact();
+      if (contact) { renderMessages(contact); renderInfo(contact); }
+    } catch (err) { /* abaikan data tab lain yang rusak */ }
+  });
 
   function startWaPolling() {
     if (waPollStarted) return;

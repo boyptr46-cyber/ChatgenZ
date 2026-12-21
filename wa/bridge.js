@@ -20,7 +20,9 @@ const path = require("path");
 
 const HOST = "127.0.0.1";
 const PORT = 1879;
-const BRIDGE_VERSION = 5;
+const BRIDGE_VERSION = 6;
+const BRIDGE_BOOT_ID = Date.now().toString(36) + "-" +
+  Math.random().toString(36).slice(2, 10);
 const SEND_TIMEOUT_MS = 30000; // batas menunggu konfirmasi server WA
 const SEND_READY_WAIT_MS = 12000; // batas menunggu socket reconnect
 const BASE_DIR = path.join(__dirname, "..");
@@ -116,9 +118,20 @@ function ensureState(a) {
       manualStop: false,
       reconnectTimer: null,
       reconnectDelay: 3000,
-      stats: { received: 0, imported: 0, skipped: 0, lastMessageAt: null, lastEventAt: null },
+      stats: {
+        received: 0, imported: 0, skipped: 0,
+        incoming: 0, outgoing: 0, duplicates: 0,
+        lastMessageAt: null, lastEventAt: null,
+        lastIncomingAt: null, lastIncomingSource: null,
+        lastIncomingJid: null,
+        lastSkippedAt: null, lastSkipReason: null, skipReasons: {},
+        historySyncs: 0, lastHistoryAt: null,
+        lastHistoryOffered: 0, lastHistoryImported: 0,
+        chatsSeen: 0, lastChatAt: null
+      },
       contactNames: {}, // jid -> nama dari kontak/history sync
       lidToPn: {}, // jid @lid -> jid nomor telepon
+      rawMessages: new Map(), // id+arah -> isi proto untuk retry/addon Baileys
       // Alamat akun ini sendiri (nomor + LID). Balasan TIDAK PERNAH
       // boleh terkirim ke alamat ini kecuali chat ke diri sendiri;
       // alamat sendiri yang ikut tersimpan sebagai alias percakapan
@@ -129,6 +142,15 @@ function ensureState(a) {
   state[a.id].name = a.name;
   return state[a.id];
 }
+function noteSkip(acc, reason, detail) {
+  if (!acc) return;
+  if (!acc.stats.skipReasons) acc.stats.skipReasons = {};
+  acc.stats.skipped++;
+  acc.stats.lastSkippedAt = Date.now();
+  acc.stats.lastSkipReason = reason;
+  acc.stats.skipReasons[reason] = (acc.stats.skipReasons[reason] || 0) + 1;
+  logDiag("skip-" + reason, Object.assign({ account: acc.id }, detail || {}));
+}
 ACCOUNTS.forEach(ensureState);
 
 // ---------- Riwayat chat lokal ----------
@@ -138,93 +160,203 @@ function loadHistory() {
     const raw = fs.readFileSync(HISTORY_FILE, "utf8");
     const parsed = JSON.parse(raw);
     if (parsed && Array.isArray(parsed.messages)) {
-      history = { seq: parsed.seq || parsed.messages.length, messages: parsed.messages };
+      const maxSeq = parsed.messages.reduce(
+        (max, m) => Math.max(max, Number(m && m.seq) || 0), 0);
+      history = {
+        seq: Math.max(Number(parsed.seq) || 0, maxSeq, parsed.messages.length),
+        messages: parsed.messages
+      };
     }
   } catch (e) { /* belum ada riwayat */ }
 }
 let saveTimer = null;
-function saveHistory() {
+let historyBatchDepth = 0;
+function writeHistoryNow() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-      const tmp = HISTORY_FILE + ".tmp";
-      fs.writeFileSync(tmp, JSON.stringify(history));
-      fs.renameSync(tmp, HISTORY_FILE);
-    } catch (e) { /* abaikan, coba lagi pada pesan berikutnya */ }
-  }, 300);
+  saveTimer = null;
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmp = HISTORY_FILE + ".tmp";
+    fs.writeFileSync(tmp, JSON.stringify(history));
+    fs.renameSync(tmp, HISTORY_FILE);
+  } catch (e) {
+    logDiag("history-save-failed", { error: String(e && e.message || e).slice(0, 160) });
+  }
 }
-const seenIds = new Map(); // "accountId:id" -> pesan tersimpan
+function saveHistory() {
+  // Pesan live disimpan sinkron. Debounce lama bisa kehilangan pesan
+  // dan membuat seq mundur bila bridge ditutup paksa saat update;
+  // dashboard yang sudah memegang seq lebih besar lalu tidak pernah
+  // mengambil pesan berikutnya. History sync besar tetap dibatch.
+  if (historyBatchDepth > 0) {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(writeHistoryNow, 300);
+    return;
+  }
+  writeHistoryNow();
+}
+function flushHistory() { writeHistoryNow(); }
+
+// ID stanza WhatsApp tidak cukup unik sendirian untuk dedupe global:
+// ID yang sama bisa muncul lagi sebagai edit/placeholder, dari arah
+// berbeda, atau (jarang) bertabrakan antarpercakapan. Simpan semua
+// kandidat per ID dan hanya gabungkan yang benar-benar kompatibel.
+const seenIds = new Map(); // "accountId:waMessageId" -> [pesan tersimpan]
+function seenKey(accountId, id) { return accountId + ":" + String(id); }
+function indexSeenMessage(msg) {
+  const key = seenKey(msg.accountId, msg.waMessageId || msg.id);
+  const list = seenIds.get(key) || [];
+  if (!list.includes(msg)) list.push(msg);
+  seenIds.set(key, list);
+}
+function unindexSeenMessage(msg) {
+  const key = seenKey(msg.accountId, msg.waMessageId || msg.id);
+  const list = (seenIds.get(key) || []).filter(m => m !== msg);
+  if (list.length) seenIds.set(key, list);
+  else seenIds.delete(key);
+}
+function messageAddressSet(msg, acc) {
+  const own = j => !!(acc && j && isOwnJid(acc, j));
+  return new Set([msg.jid, msg.peerJid, msg.remoteJid, ...(msg.aliases || [])]
+    .map(normalizeJid)
+    .filter(a => a && isPersonalJid(a) && (msg.selfChat || !own(a))));
+}
+function findSeenMessage(msg) {
+  const candidates = seenIds.get(seenKey(msg.accountId, msg.waMessageId || msg.id)) || [];
+  if (!candidates.length) return null;
+  const acc = state[msg.accountId];
+  const incoming = messageAddressSet(msg, acc);
+  return candidates.find(existing => {
+    if (!!existing.fromMe !== !!msg.fromMe) return false;
+    const existingAddrs = messageAddressSet(existing, acc);
+    const overlaps = [...incoming].some(a => existingAddrs.has(a));
+    if (overlaps) return true;
+    // Data lama kadang hanya menyimpan alamat sendiri. ID + arah +
+    // timestamp yang sama tetap cukup untuk mengenali pesan yang sama,
+    // tanpa menggabungkan tabrakan ID dari percakapan lain.
+    return Math.abs((existing.timestamp || 0) - (msg.timestamp || 0)) <= 2000 &&
+      (existing.text === msg.text || existing.text === PLACEHOLDER_TEXT ||
+       msg.text === PLACEHOLDER_TEXT);
+  }) || null;
+}
+function uniqueStoredId(msg) {
+  const base = String(msg.waMessageId || msg.id);
+  const taken = new Set(history.messages
+    .filter(m => m.accountId === msg.accountId).map(m => String(m.id)));
+  if (!taken.has(base)) return base;
+  const seed = [msg.peerJid, msg.jid, msg.fromMe ? "out" : "in", msg.timestamp]
+    .join("|");
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) hash = ((hash * 31) + seed.charCodeAt(i)) >>> 0;
+  let candidate = base + "#" + hash.toString(36);
+  let n = 2;
+  while (taken.has(candidate)) candidate = base + "#" + hash.toString(36) + "-" + (n++);
+  return candidate;
+}
+function markDuplicate(msg, duplicate) {
+  try {
+    Object.defineProperty(msg, "_duplicate", {
+      value: !!duplicate, enumerable: false, configurable: true
+    });
+  } catch (e) { /* penanda internal saja */ }
+  return msg;
+}
 function recordMessage(msg) {
-  const key = msg.accountId + ":" + msg.id;
-  const existing = seenIds.get(key);
+  msg.waMessageId = String(msg.waMessageId || msg.id);
+  const existing = findSeenMessage(msg);
+  const acc = state[msg.accountId];
+  const peerIsOwn = j => !!(acc && j && isOwnJid(acc, j));
   if (existing) {
+    let changed = false;
     // Gabungkan alias alamat (LID <-> nomor) agar guard balas-saja
-    // mengenali percakapan yang sama dari alamat mana pun.
-    const aliases = new Set([existing.jid, ...(existing.aliases || []),
+    // mengenali percakapan yang sama dari alamat mana pun. Alamat akun
+    // sendiri tidak ikut sebagai alias chat orang lain; alias lama
+    // yang tercampur dipindah ke legacyAliases untuk pemulihan kirim.
+    const rawAliases = new Set([existing.jid, ...(existing.aliases || []),
       msg.jid, ...(msg.aliases || [])].map(normalizeJid).filter(Boolean));
-    const aliasChanged = aliases.size !== (existing.aliases || []).length ||
-      [...aliases].some(a => !(existing.aliases || []).includes(a));
-    existing.aliases = [...aliases];
-    // Alamat lama @lid naik kelas ke JID nomor telepon bila kini dikenal.
-    let upgraded = false;
-    if (existing.jid && existing.jid.endsWith("@lid") &&
-        msg.jid && msg.jid.endsWith("@s.whatsapp.net")) {
-      existing.jid = msg.jid;
-      upgraded = true;
+    const cleanAliases = [...rawAliases].filter(a =>
+      msg.selfChat || existing.selfChat || !peerIsOwn(a));
+    const legacyAliases = [...new Set([
+      ...(existing.legacyAliases || []),
+      ...[...rawAliases].filter(a => peerIsOwn(a) && !msg.selfChat)
+    ].map(normalizeJid).filter(Boolean))];
+    if (JSON.stringify(cleanAliases) !== JSON.stringify(existing.aliases || [])) {
+      existing.aliases = cleanAliases;
+      changed = true;
     }
-    if (aliasChanged || upgraded) saveHistory();
-    if (upgraded) existing.seq = ++history.seq;
-    // Alamat lawan bicara (peerJid) hanya boleh ditetapkan pesan MASUK,
-    // atau pesan keluar bila belum ada alamat lawan yang dikenal.
-    // Pesan keluar dari HP tidak boleh menimpa alamat tujuan dengan
-    // alamat akun sendiri — itulah bug pesan terkirim ke nomor pribadi.
-    const acc = state[msg.accountId];
-    const peerIsOwn = j => !!(acc && j && isOwnJid(acc, j));
+    if (legacyAliases.length &&
+        JSON.stringify(legacyAliases) !== JSON.stringify(existing.legacyAliases || [])) {
+      existing.legacyAliases = legacyAliases;
+      changed = true;
+    }
+    if (existing.jid && existing.jid.endsWith("@lid") &&
+        msg.jid && msg.jid.endsWith("@s.whatsapp.net") && !peerIsOwn(msg.jid)) {
+      existing.jid = msg.jid;
+      changed = true;
+    }
+    // Alamat lawan bicara hanya boleh ditetapkan pesan MASUK, atau
+    // pesan keluar bila belum ada alamat lawan yang dikenal.
     if (msg.peerJid && (!msg.fromMe || !existing.peerJid ||
         (peerIsOwn(existing.peerJid) && !peerIsOwn(msg.peerJid)))) {
       if (existing.peerJid !== msg.peerJid) {
         existing.peerJid = msg.peerJid;
-        existing.seq = ++history.seq;
-        saveHistory();
+        changed = true;
       }
     }
-    if (existing.peerJid && !peerIsOwn(existing.peerJid)) existing.selfChat = false;
-    else if (msg.selfChat && !existing.peerJid) existing.selfChat = true;
-    // Alamat asli percakapan (remoteJid) dan status pengiriman ikut
-    // digabung, tetapi remoteJid pesan keluar tidak menimpa alamat
-    // lawan bicara yang sudah ditetapkan pesan masuk.
+    if (existing.peerJid && !peerIsOwn(existing.peerJid)) {
+      if (existing.selfChat) { existing.selfChat = false; changed = true; }
+    } else if (msg.selfChat && !existing.peerJid && !existing.selfChat) {
+      existing.selfChat = true;
+      changed = true;
+    }
     if (msg.remoteJid && existing.remoteJid !== msg.remoteJid &&
-        (!msg.fromMe || !existing.remoteJid)) {
+        (!msg.fromMe || !existing.remoteJid || peerIsOwn(existing.remoteJid))) {
       existing.remoteJid = msg.remoteJid;
+      changed = true;
+    }
+    if (msg.pushName && !existing.pushName) {
+      existing.pushName = msg.pushName;
+      changed = true;
     }
     if (msg.deliveryStatus &&
         deliveryRank(msg.deliveryStatus) > deliveryRank(existing.deliveryStatus)) {
       existing.deliveryStatus = msg.deliveryStatus;
-      existing.seq = ++history.seq;
-      saveHistory();
-      return existing;
+      changed = true;
     }
-    // Placeholder dekripsi yang kemudian terbaca: perbarui isinya dan
-    // naikkan seq agar polling dashboard mengambil versi aslinya.
-    if (existing.text === PLACEHOLDER_TEXT && msg.text !== PLACEHOLDER_TEXT) {
+    // Isi yang berubah pada ID yang sama (placeholder akhirnya terbaca,
+    // edit pesan, atau pengiriman ulang dengan isi terbaca) harus naik
+    // seq dan tampil. Dulu semua duplikat selain placeholder dibuang,
+    // sehingga pesan kedua bisa hilang tanpa jejak.
+    if (msg.text && existing.text !== msg.text &&
+        (existing.text === PLACEHOLDER_TEXT ||
+         (msg.timestamp || 0) >= (existing.timestamp || 0))) {
       existing.text = msg.text;
-      if (msg.pushName) existing.pushName = msg.pushName;
-      existing.seq = ++history.seq;
-      saveHistory();
-      return existing;
+      if (msg.timestamp) existing.timestamp = msg.timestamp;
+      changed = true;
     }
-    return null;
+    if (!changed) return markDuplicate(existing, true);
+    existing.seq = ++history.seq;
+    saveHistory();
+    return markDuplicate(existing, false);
+  }
+  msg.id = uniqueStoredId(msg);
+  // Alias chat orang lain tidak boleh membawa alamat akun sendiri.
+  if (!msg.selfChat) {
+    const rawAliases = [msg.jid, msg.peerJid, ...(msg.aliases || [])]
+      .map(normalizeJid).filter(Boolean);
+    msg.legacyAliases = [...new Set(rawAliases.filter(peerIsOwn))];
+    msg.aliases = [...new Set(rawAliases.filter(a => !peerIsOwn(a)))];
+    if (!msg.legacyAliases.length) delete msg.legacyAliases;
   }
   msg.seq = ++history.seq;
   history.messages.push(msg);
-  seenIds.set(key, msg);
+  indexSeenMessage(msg);
   if (history.messages.length > MAX_HISTORY) {
     const dropped = history.messages.splice(0, history.messages.length - MAX_HISTORY);
-    dropped.forEach(m => seenIds.delete(m.accountId + ":" + m.id));
+    dropped.forEach(unindexSeenMessage);
   }
   saveHistory();
-  return msg;
+  return markDuplicate(msg, false);
 }
 loadHistory();
 // Normalisasi + pemulihan riwayat lama. Data lama bisa terlanjur
@@ -241,8 +373,10 @@ history.messages.forEach(m => {
   m.jid = normalizeJid(m.jid) || m.jid;
   m.remoteJid = normalizeJid(m.remoteJid);
   m.peerJid = normalizeJid(m.peerJid);
+  m.waMessageId = String(m.waMessageId || m.id || "");
   const aliases = new Set(
-    [m.jid, m.remoteJid, m.peerJid, ...(m.aliases || [])]
+    [m.jid, m.remoteJid, m.peerJid, ...(m.aliases || []),
+     ...(m.legacyAliases || [])]
       .map(normalizeJid).filter(Boolean));
   m.aliases = [...aliases];
   const own = j => !!(acc && j && isOwnJid(acc, j));
@@ -269,7 +403,18 @@ history.messages.forEach(m => {
     if (m.jid === lid && !own(pn)) m.jid = pn;
   }
 });
-history.messages.forEach(m => seenIds.set(m.accountId + ":" + m.id, m));
+history.messages.forEach(m => {
+  const acc = state[m.accountId];
+  const own = j => !!(acc && j && isOwnJid(acc, j));
+  if (!m.selfChat) {
+    m.legacyAliases = [...new Set([
+      ...(m.legacyAliases || []), ...(m.aliases || []).filter(own)
+    ].map(normalizeJid).filter(Boolean))];
+    m.aliases = (m.aliases || []).filter(a => !own(a));
+    if (!m.legacyAliases.length) delete m.legacyAliases;
+  }
+  indexSeenMessage(m);
+});
 
 // ---------- Baileys ----------
 let baileys = null;
@@ -293,7 +438,18 @@ const silentLogger = {
 // dibuang diam-diam dan tidak pernah tampil di Inbox.
 function unwrapMessage(message) {
   let m = message;
-  for (let depth = 0; m && depth < 6; depth++) {
+  // Normalizer resmi Baileys mengenal wrapper masa depan yang tidak
+  // ada di daftar manual lama (associatedChildMessage, audioSticker,
+  // groupStatus, pollCreationOptionImage, editedMessage, dll.).
+  try {
+    if (baileys && typeof baileys.normalizeMessageContent === "function") {
+      m = baileys.normalizeMessageContent(m) || m;
+    }
+    if (baileys && typeof baileys.extractMessageContent === "function") {
+      m = baileys.extractMessageContent(m) || m;
+    }
+  } catch (e) { /* lanjut dengan pembongkaran manual */ }
+  for (let depth = 0; m && depth < 8; depth++) {
     const inner =
       m.ephemeralMessage?.message ||
       m.viewOnceMessage?.message ||
@@ -303,39 +459,117 @@ function unwrapMessage(message) {
       m.deviceSentMessage?.message ||
       m.protocolMessage?.editedMessage ||
       m.editedMessage?.message ||
+      m.associatedChildMessage?.message ||
+      m.pollCreationOptionImageMessage?.message ||
+      m.groupStatusMessage?.message ||
+      m.groupStatusMessageV2?.message ||
+      m.audioStickerMessage?.message ||
+      m.futureProofMessage?.message ||
       null;
     if (!inner) break;
     m = inner;
+    try {
+      if (baileys && typeof baileys.normalizeMessageContent === "function") {
+        m = baileys.normalizeMessageContent(m) || m;
+      }
+    } catch (e) { /* abaikan */ }
   }
   return m || {};
 }
 
+function firstText(values) {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  return "";
+}
 function extractText(message) {
   if (!message) return "";
   const m = unwrapMessage(message);
-  return (
-    m.conversation ||
-    m.extendedTextMessage?.text ||
-    m.imageMessage?.caption ||
-    m.videoMessage?.caption ||
-    m.documentMessage?.caption ||
-    m.buttonsResponseMessage?.selectedDisplayText ||
-    m.templateButtonReplyMessage?.selectedDisplayText ||
-    m.listResponseMessage?.title ||
-    m.listResponseMessage?.singleSelectReply?.selectedRowId ||
-    m.interactiveResponseMessage?.body?.text ||
-    (m.pollCreationMessage?.name ? "[Polling] " + m.pollCreationMessage.name : "") ||
-    (m.reactionMessage?.text ? "[Reaksi] " + m.reactionMessage.text : "") ||
-    (m.imageMessage ? "[Foto]" : "") ||
-    (m.videoMessage ? "[Video]" : "") ||
-    (m.audioMessage ? "[Pesan suara]" : "") ||
-    (m.ptvMessage ? "[Video]" : "") ||
-    (m.documentMessage ? "[Dokumen]" : "") ||
-    (m.stickerMessage ? "[Stiker]" : "") ||
-    (m.locationMessage || m.liveLocationMessage ? "[Lokasi]" : "") ||
-    (m.contactMessage || m.contactsArrayMessage ? "[Kontak]" : "") ||
-    ""
-  );
+  const protocol = m.protocolMessage || {};
+  const protocolTypes = baileys?.proto?.Message?.ProtocolMessage?.Type || {};
+  if (protocol.type === protocolTypes.REVOKE) return "[Pesan dihapus]";
+  if (protocol.type === protocolTypes.MESSAGE_EDIT && protocol.editedMessage) {
+    return extractText(protocol.editedMessage);
+  }
+  const interactive = m.interactiveMessage || {};
+  const template = m.templateMessage?.hydratedTemplate ||
+    m.templateMessage?.hydratedFourRowTemplate || {};
+  const buttons = m.buttonsMessage || {};
+  return firstText([
+    m.conversation,
+    m.extendedTextMessage?.text,
+    m.imageMessage?.caption,
+    m.videoMessage?.caption,
+    m.documentMessage?.caption,
+    m.buttonsResponseMessage?.selectedDisplayText,
+    m.templateButtonReplyMessage?.selectedDisplayText,
+    m.listResponseMessage?.title,
+    m.listResponseMessage?.description,
+    m.listResponseMessage?.singleSelectReply?.selectedRowId,
+    m.interactiveResponseMessage?.body?.text,
+    m.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson,
+    interactive.body?.text,
+    interactive.header?.title,
+    interactive.header?.subtitle,
+    template.hydratedContentText,
+    template.hydratedTitleText,
+    buttons.contentText,
+    buttons.headerText,
+    m.listMessage?.title,
+    m.listMessage?.description,
+    m.pollCreationMessage?.name && "[Polling] " + m.pollCreationMessage.name,
+    m.pollCreationMessageV2?.name && "[Polling] " + m.pollCreationMessageV2.name,
+    m.pollCreationMessageV3?.name && "[Polling] " + m.pollCreationMessageV3.name,
+    m.reactionMessage?.text && "[Reaksi] " + m.reactionMessage.text,
+    m.eventMessage?.name && "[Acara] " + m.eventMessage.name,
+    m.orderMessage?.orderTitle && "[Pesanan] " + m.orderMessage.orderTitle,
+    m.productMessage?.product?.title && "[Produk] " + m.productMessage.product.title,
+    m.groupInviteMessage?.groupName && "[Undangan grup] " + m.groupInviteMessage.groupName,
+    m.imageMessage && "[Foto]",
+    m.videoMessage && "[Video]",
+    m.audioMessage && "[Pesan suara]",
+    m.ptvMessage && "[Video]",
+    m.documentMessage && "[Dokumen]",
+    m.stickerMessage && "[Stiker]",
+    (m.locationMessage || m.liveLocationMessage) && "[Lokasi]",
+    (m.contactMessage || m.contactsArrayMessage) && "[Kontak]",
+    m.callLogMessage && "[Panggilan]",
+    m.albumMessage && "[Album foto/video]"
+  ]);
+}
+// Pesan personal yang isinya belum/tidak bisa diekstrak tetap harus
+// tampil sebagai placeholder, bukan hilang. Hanya pesan protokol
+// murni antarperangkat yang memang bukan chat yang dilewati.
+function placeholderOrSkipReason(msg) {
+  const raw = msg && msg.message;
+  const m = unwrapMessage(raw);
+  const keys = raw && typeof raw === "object" ? Object.keys(raw) : [];
+  const innerKeys = m && typeof m === "object" ? Object.keys(m) : [];
+  const allKeys = [...new Set([...keys, ...innerKeys])];
+  const protocol = m.protocolMessage || raw?.protocolMessage || {};
+  const types = baileys?.proto?.Message?.ProtocolMessage?.Type || {};
+  const selfOnlyProtocol = [
+    types.HISTORY_SYNC_NOTIFICATION,
+    types.APP_STATE_SYNC_KEY_SHARE,
+    types.LID_MIGRATION_MAPPING_SYNC,
+    types.PEER_DATA_OPERATION_REQUEST_RESPONSE_MESSAGE
+  ].filter(v => v !== undefined);
+  if (selfOnlyProtocol.includes(protocol.type)) return { skip: "protocol-internal" };
+  const meaningful = allKeys.filter(k => ![
+    "messageContextInfo", "senderKeyDistributionMessage"
+  ].includes(k));
+  if (!meaningful.length) {
+    // Kunci distribusi murni bukan pesan chat. Bila ada stub, ini
+    // placeholder dekripsi dan tetap ditampilkan.
+    return msg && msg.messageStubType !== undefined && msg.messageStubType !== null
+      ? { text: PLACEHOLDER_TEXT }
+      : { skip: "protocol-only" };
+  }
+  if (meaningful.every(k => k === "protocolMessage")) {
+    return { skip: "protocol-only" };
+  }
+  return { text: PLACEHOLDER_TEXT };
 }
 
 // Normalisasi satu alamat JID: buang suffix perangkat (:12), samakan
@@ -456,7 +690,10 @@ function peerAddress(acc, key) {
       ? normalizeJid(acc.lidToPn[peerJid]) : null);
   return {
     peerJid, canonical: pn || peerJid, addressingJid: peerJid,
-    aliases: [...aliases].filter(Boolean), selfChat: false
+    // Alamat sendiri bukan alias lawan bicara. Menyimpannya membuat
+    // pesan berikutnya bisa tergabung ke chat sendiri / chat lain.
+    aliases: [...aliases].filter(a => a && !isOwnJid(acc, a)),
+    selfChat: false
   };
 }
 // JID kanonis percakapan personal: nomor lawan bicara bila dikenal,
@@ -486,7 +723,7 @@ function jidAliases(acc, key, jid) {
       });
     }
   });
-  return [...set].filter(Boolean);
+  return [...set].filter(a => a && (!peer || peer.selfChat || !isOwnJid(acc, a)));
 }
 // Cari percakapan tersimpan milik akun ini dari alamat mana pun
 // (LID, nomor, @c.us, suffix perangkat). Percakapan yang tampil di
@@ -501,11 +738,11 @@ function resolveKnownConversation(acc, rawJid) {
   const candidates = new Set(jidAliases(acc, { remoteJid: target }, canonicalJid(acc, { remoteJid: target })));
   candidates.add(target);
   const matched = history.messages.filter(m => m.accountId === acc.id &&
-    [m.jid, m.peerJid, ...(m.aliases || [])].map(normalizeJid)
+    [m.jid, m.peerJid, ...(m.aliases || []), ...(m.legacyAliases || [])].map(normalizeJid)
       .some(a => a && candidates.has(a)));
   if (!matched.length) return null;
   const all = new Set(candidates);
-  matched.forEach(m => [m.jid, m.peerJid, ...(m.aliases || [])].forEach(a => {
+  matched.forEach(m => [m.jid, m.peerJid, ...(m.aliases || []), ...(m.legacyAliases || [])].forEach(a => {
     const n = normalizeJid(a);
     if (n) all.add(n);
   }));
@@ -712,6 +949,7 @@ async function sendWaMessage(acc, rawJid, text, opts) {
       "Server WhatsApp tidak memberi tanda terima pesan. Cek WhatsApp di HP sebelum kirim ulang.",
       502, "send-no-id");
   }
+  rememberRawMessage(acc, sent);
   const recorded = recordMessage({
     id: String(sentId),
     accountId: acc.id,
@@ -726,7 +964,7 @@ async function sendWaMessage(acc, rawJid, text, opts) {
     timestamp: Date.now(),
     pushName: null,
     deliveryStatus: "sent"
-  }) || seenIds.get(acc.id + ":" + sentId);
+  }) || (seenIds.get(seenKey(acc.id, sentId)) || [])[0];
   if (recorded && !recorded.deliveryStatus) recorded.deliveryStatus = "sent";
   logDiag("send-ok", { account: acc.id, destType, jid: maskJid(jid) });
   return recorded;
@@ -741,7 +979,8 @@ function applyMessageUpdates(accountId, updates) {
       if (!u || !u.key || !u.key.id || !u.update) return;
       const status = deliveryStatusOf(u.update.status);
       if (!status) return;
-      const existing = seenIds.get(accountId + ":" + u.key.id);
+      const candidates = seenIds.get(seenKey(accountId, u.key.id)) || [];
+      const existing = candidates.find(m => m.fromMe) || candidates[0];
       if (!existing) return;
       if (status === "failed" || deliveryRank(status) > deliveryRank(existing.deliveryStatus)) {
         existing.deliveryStatus = status;
@@ -769,40 +1008,87 @@ function timestampMs(value) {
 // Satu pintu masuk semua pesan WhatsApp (live, offline, history sync).
 // Mengembalikan pesan tersimpan atau null bila dilewati; alasan lewati
 // dihitung di statistik akun dan ditulis ke log diagnostik.
+function rememberRawMessage(acc, msg) {
+  if (!acc || !msg || !msg.key || !msg.key.id || !msg.message) return;
+  if (!acc.rawMessages) acc.rawMessages = new Map();
+  const key = String(msg.key.id) + ":" + (msg.key.fromMe ? "out" : "in");
+  acc.rawMessages.set(key, msg.message);
+  while (acc.rawMessages.size > 500) {
+    acc.rawMessages.delete(acc.rawMessages.keys().next().value);
+  }
+}
+async function lookupRawMessage(acc, key) {
+  if (!acc || !key || !key.id) return undefined;
+  const exact = acc.rawMessages &&
+    acc.rawMessages.get(String(key.id) + ":" + (key.fromMe ? "out" : "in"));
+  if (exact) return exact;
+  const candidates = seenIds.get(seenKey(acc.id, key.id)) || [];
+  const stored = candidates.find(m => !!m.fromMe === !!key.fromMe) || candidates[0];
+  if (stored && stored.text && stored.text !== PLACEHOLDER_TEXT) {
+    return { conversation: stored.text };
+  }
+  return undefined;
+}
+// Lengkapi pasangan LID<->nomor dari store Signal Baileys sebelum
+// pesan diproses. Tanpa ini pesan pertama beralamat nomor dan pesan
+// kedua hanya @lid (atau sebaliknya) bisa jadi dua chat terpisah.
+async function enrichAddressMapping(acc, msg) {
+  try {
+    const store = acc && acc.sock && acc.sock.signalRepository &&
+      acc.sock.signalRepository.lidMapping;
+    if (!store || !msg || !msg.key) return;
+    const fields = ["remoteJid", "remoteJidAlt", "participant", "participantAlt"];
+    for (const field of fields) {
+      const value = normalizeJid(msg.key[field]);
+      if (!value) continue;
+      if (value.endsWith("@lid") && store.getPNForLID) {
+        const pn = await store.getPNForLID(value);
+        if (pn) learnLidPn(acc, value, pn);
+      } else if (value.endsWith("@s.whatsapp.net") && store.getLIDForPN) {
+        const lid = await store.getLIDForPN(value);
+        if (lid) learnLidPn(acc, lid, value);
+      }
+    }
+  } catch (e) { /* pemetaan tambahan; handler utama tetap jalan */ }
+}
+
 function handleWaMessage(accountId, msg, source) {
   const acc = state[accountId];
-  if (!acc || !msg || !msg.key) return null;
+  if (!acc) return null;
   acc.stats.lastEventAt = Date.now();
+  if (!msg || !msg.key) {
+    noteSkip(acc, "no-key", { source });
+    return null;
+  }
   const peer = peerAddress(acc, msg.key);
   const jid = peer ? peer.canonical : canonicalJid(acc, msg.key);
   if (!jid || jid === "status@broadcast") {
-    acc.stats.skipped++;
+    noteSkip(acc, "no-jid", { source, jid: maskJid(msg.key.remoteJid) });
     return null;
   }
   // Personal satu lawan satu saja: abaikan grup dan saluran.
   if (!isPersonalJid(jid)) {
-    acc.stats.skipped++;
-    logDiag("skip-nonpersonal", { account: accountId, source, jid: maskJid(jid) });
+    noteSkip(acc, "nonpersonal", { source, jid: maskJid(jid) });
     return null;
   }
   let text = extractText(msg.message);
   if (!text) {
-    // Dekripsi gagal / format masa depan: tetap tampilkan placeholder
-    // agar percakapannya terlihat, bukan hilang tanpa jejak.
-    const stub = msg.messageStubType;
-    if (stub === 2 || stub === 3) text = PLACEHOLDER_TEXT;
-    else {
-      acc.stats.skipped++;
-      logDiag("skip-empty", {
-        account: accountId, source, jid: maskJid(jid),
-        keys: msg.message ? Object.keys(msg.message).slice(0, 6) : []
+    const fallback = placeholderOrSkipReason(msg);
+    if (fallback.skip) {
+      noteSkip(acc, fallback.skip, {
+        source, jid: maskJid(jid),
+        keys: msg.message ? Object.keys(msg.message).slice(0, 6) : [],
+        stub: msg.messageStubType ?? null
       });
       return null;
     }
+    text = fallback.text;
   }
   const ts = timestampMs(msg.messageTimestamp);
   const pushName = msg.pushName || acc.contactNames[jid] ||
-    (peer && acc.contactNames[peer.peerJid]) || null;
+    (peer && acc.contactNames[peer.peerJid]) ||
+    (peer && peer.aliases.map(a => acc.contactNames[a]).find(Boolean)) || null;
+  rememberRawMessage(acc, msg);
   const recorded = recordMessage({
     id: String(msg.key.id || (accountId + "-" + ts + "-" + Math.random().toString(36).slice(2))),
     accountId,
@@ -819,14 +1105,31 @@ function handleWaMessage(accountId, msg, source) {
     text,
     timestamp: ts,
     pushName: msg.key.fromMe ? null : pushName,
-    deliveryStatus: msg.key.fromMe ? deliveryStatusOf(msg.status) : null
+    deliveryStatus: msg.key.fromMe ? deliveryStatusOf(msg.status) : null,
+    source: source || "notify"
   });
   if (recorded) {
-    if (source === "history") acc.stats.imported++;
+    if (recorded._duplicate) {
+      acc.stats.duplicates++;
+      logDiag("message-duplicate", {
+        account: accountId, source, jid: maskJid(jid),
+        fromMe: !!msg.key.fromMe, seq: recorded.seq
+      });
+      return recorded;
+    }
+    if (source === "history" || source === "chat-history") acc.stats.imported++;
     else acc.stats.received++;
+    if (msg.key.fromMe) acc.stats.outgoing++;
+    else {
+      acc.stats.incoming++;
+      acc.stats.lastIncomingAt = Date.now();
+      acc.stats.lastIncomingSource = source || "notify";
+      acc.stats.lastIncomingJid = maskJid(peer ? peer.peerJid : jid);
+    }
     acc.stats.lastMessageAt = Date.now();
     logDiag("message", {
       account: accountId, source, jid: maskJid(jid),
+      peer: maskJid(peer ? peer.peerJid : jid),
       fromMe: !!msg.key.fromMe, seq: recorded.seq
     });
   }
@@ -835,17 +1138,75 @@ function handleWaMessage(accountId, msg, source) {
 
 // Nama kontak dari history sync / event kontak, agar pengirim yang
 // belum pernah chat live tetap tampil dengan nama, bukan nomor.
+// Contact Baileys bisa ber-id LID dengan phoneNumber, atau ber-id
+// nomor dengan lid; keduanya harus dipelajari sebagai pasangan.
 function rememberContacts(acc, contacts) {
   (contacts || []).forEach(c => {
-    if (!c || !c.id) return;
-    const jid = normalizeJid(c.id);
-    if (!jid) return;
-    if (c.lid && jid.endsWith("@s.whatsapp.net")) {
-      learnLidPn(acc, c.lid, jid);
-    }
+    if (!c) return;
+    const id = normalizeJid(c.id);
+    const lid = normalizeJid(c.lid) || (id && id.endsWith("@lid") ? id : null);
+    const pn = normalizeJid(c.phoneNumber || c.pn) ||
+      (id && id.endsWith("@s.whatsapp.net") ? id : null);
+    if (lid && pn) learnLidPn(acc, lid, pn);
     const name = c.name || c.notify || c.verifiedName;
-    if (name) acc.contactNames[jid] = name;
+    if (!name) return;
+    [id, lid, pn].filter(Boolean).forEach(jid => { acc.contactNames[jid] = name; });
   });
+}
+
+// Chat dari history sync / chats.upsert / chats.update membawa
+// pasangan pnJid-lidJid, nama, dan kadang pesan terakhir di
+// chat.messages[].message. Handler lama mengabaikan array chats,
+// jadi pemetaan alamat dan sebagian pesan history tidak pernah masuk.
+function handleChats(accountId, chats, source) {
+  const acc = state[accountId];
+  if (!acc || !Array.isArray(chats)) return 0;
+  let imported = 0;
+  historyBatchDepth++;
+  try {
+    chats.forEach(chat => {
+      try {
+        if (!chat) return;
+        acc.stats.chatsSeen++;
+        acc.stats.lastChatAt = Date.now();
+        const id = normalizeJid(chat.id);
+        const lid = normalizeJid(chat.lidJid) ||
+          (id && id.endsWith("@lid") ? id : null);
+        const pn = normalizeJid(chat.pnJid) ||
+          (id && id.endsWith("@s.whatsapp.net") ? id : null);
+        if (lid && pn) learnLidPn(acc, lid, pn);
+        const name = chat.name || chat.displayName;
+        if (name) {
+          [id, lid, pn, normalizeJid(chat.newJid), normalizeJid(chat.oldJid)]
+            .filter(Boolean).forEach(jid => { acc.contactNames[jid] = name; });
+        }
+        const entries = Array.isArray(chat.messages) ? chat.messages : [];
+        entries.forEach(entry => {
+          const msg = entry && entry.message ? entry.message : entry;
+          if (!msg || typeof msg !== "object") return;
+          if (!msg.key) msg.key = {};
+          if (!msg.key.remoteJid && id) msg.key.remoteJid = id;
+          if (!msg.key.remoteJidAlt && lid && pn) {
+            msg.key.remoteJidAlt = msg.key.remoteJid === lid ? pn : lid;
+          }
+          const before = history.seq;
+          const recorded = handleWaMessage(accountId, msg, source || "chat-history");
+          if (recorded && !recorded._duplicate && history.seq > before) imported++;
+        });
+      } catch (e) {
+        noteSkip(acc, "chat-error", {
+          source, error: String(e && e.message || e).slice(0, 160)
+        });
+      }
+    });
+  } finally {
+    historyBatchDepth--;
+    flushHistory();
+  }
+  if (chats.length) {
+    logDiag("chats", { account: accountId, source, offered: chats.length, imported });
+  }
+  return imported;
 }
 
 function authDir(accountId) {
@@ -883,7 +1244,16 @@ async function connectAccount(accountId) {
 
   const sock = baileys.makeWASocket({
     version,
-    auth: authState,
+    auth: {
+      creds: authState.creds,
+      keys: typeof baileys.makeCacheableSignalKeyStore === "function"
+        ? baileys.makeCacheableSignalKeyStore(authState.keys, silentLogger)
+        : authState.keys
+    },
+    // Baileys meminta isi pesan lama untuk retry dekripsi dan addon
+    // (reaksi/edit/polling). Tanpa ini sebagian pesan bisa gagal
+    // diproses dan tidak pernah sampai ke messages.upsert.
+    getMessage: key => lookupRawMessage(acc, key),
     logger: silentLogger,
     browser: baileys.Browsers.windows("ChatgenZ"),
     markOnlineOnConnect: false,
@@ -953,14 +1323,23 @@ async function connectAccount(accountId) {
     }
   });
 
-  sock.ev.on("messages.upsert", ({ messages, type }) => {
+  sock.ev.on("messages.upsert", async ({ messages, type }) => {
     // notify = live, append = offline/dari HP sendiri. Keduanya masuk.
+    acc.stats.lastEventAt = Date.now();
+    logDiag("messages-upsert", {
+      account: accountId, type: type || "notify",
+      count: (messages || []).length,
+      incoming: (messages || []).filter(m => m && m.key && !m.key.fromMe).length
+    });
     for (const msg of messages || []) {
       try {
+        await enrichAddressMapping(acc, msg);
         handleWaMessage(accountId, msg, type || "notify");
       } catch (e) {
-        acc.stats.skipped++;
-        logDiag("message-error", { account: accountId, error: String(e && e.message || e) });
+        noteSkip(acc, "message-error", {
+          source: type || "notify",
+          error: String(e && e.message || e).slice(0, 160)
+        });
       }
     }
   });
@@ -968,28 +1347,67 @@ async function connectAccount(accountId) {
   // Percakapan yang sudah ada sebelum pairing / saat bridge mati
   // tiba lewat history sync, BUKAN messages.upsert. Tanpa handler ini
   // Inbox tetap kosong meski akun terhubung dan chat sudah dibalas.
-  sock.ev.on("messaging-history.set", ({ messages, contacts, lidPnMappings, syncType }) => {
+  sock.ev.on("messaging-history.set", async data => {
+    const { chats, contacts, messages, lidPnMappings, syncType } = data || {};
     try {
+      acc.stats.historySyncs++;
+      acc.stats.lastHistoryAt = Date.now();
+      acc.stats.lastHistoryOffered = (messages || []).length;
       (lidPnMappings || []).forEach(m => {
-        if (m && m.lid && m.pn) learnLidPn(acc, m.lid, m.pn);
+        if (m && m.lid && (m.pn || m.phoneNumber)) {
+          learnLidPn(acc, m.lid, m.pn || m.phoneNumber);
+        }
       });
       rememberContacts(acc, contacts);
       const sorted = (messages || []).slice().sort(
-        (a, b) => timestampMs(b.messageTimestamp) - timestampMs(a.messageTimestamp)
+        (a, b) => timestampMs(a.messageTimestamp) - timestampMs(b.messageTimestamp)
       );
       let imported = 0;
-      for (const msg of sorted.slice(0, MAX_HISTORY_IMPORT)) {
-        try {
-          if (handleWaMessage(accountId, msg, "history")) imported++;
-        } catch (e) { acc.stats.skipped++; }
+      historyBatchDepth++;
+      try {
+        // Ambil 500 terbaru, tetapi proses kronologis agar seq dan
+        // alamat lawan bicara terakhir tidak tertimpa pesan lama.
+        for (const msg of sorted.slice(-MAX_HISTORY_IMPORT)) {
+          try {
+            await enrichAddressMapping(acc, msg);
+            const recorded = handleWaMessage(accountId, msg, "history");
+            if (recorded && !recorded._duplicate) imported++;
+          } catch (e) {
+            noteSkip(acc, "history-message-error", {
+              error: String(e && e.message || e).slice(0, 160)
+            });
+          }
+        }
+      } finally {
+        historyBatchDepth--;
+        flushHistory();
       }
+      // Array chats juga diproses: pasangan LID/nomor, nama, dan
+      // pesan terakhir di dalamnya adalah jalur pemulihan bila
+      // messages history kosong/terpotong.
+      imported += handleChats(accountId, chats || [], "chat-history");
+      acc.stats.lastHistoryImported = imported;
       logDiag("history-sync", {
-        account: accountId, syncType, offered: (messages || []).length, imported
+        account: accountId, syncType,
+        offered: (messages || []).length,
+        chats: (chats || []).length, imported
       });
     } catch (e) {
-      logDiag("history-error", { account: accountId, error: String(e && e.message || e) });
+      noteSkip(acc, "history-error", {
+        error: String(e && e.message || e).slice(0, 160)
+      });
     }
   });
+  sock.ev.on("messaging-history.status", status => {
+    logDiag("history-status", {
+      account: accountId,
+      syncType: status && status.syncType,
+      status: status && status.status,
+      explicit: !!(status && status.explicit)
+    });
+  });
+  sock.ev.on("chats.upsert", chats => handleChats(accountId, chats, "chats-upsert"));
+  sock.ev.on("chats.update", chats => handleChats(accountId, chats, "chats-update"));
 
   // Status centang pesan keluar: terkirim/diterima/dibaca/gagal.
   sock.ev.on("messages.update", updates => {
@@ -999,7 +1417,12 @@ async function connectAccount(accountId) {
   sock.ev.on("contacts.upsert", contacts => rememberContacts(acc, contacts));
   sock.ev.on("contacts.update", contacts => rememberContacts(acc, contacts));
   sock.ev.on("lid-mapping.update", mapping => {
-    if (mapping && mapping.lid && mapping.pn) learnLidPn(acc, mapping.lid, mapping.pn);
+    const list = Array.isArray(mapping) ? mapping : [mapping];
+    list.forEach(m => {
+      if (m && m.lid && (m.pn || m.phoneNumber)) {
+        learnLidPn(acc, m.lid, m.pn || m.phoneNumber);
+      }
+    });
   });
 
   return acc;
@@ -1041,6 +1464,7 @@ function publicAccount(acc) {
     qrDataUrl: acc.status === "menunggu-qr" ? acc.qrDataUrl : null,
     lastError: acc.lastError,
     hasSession: hasSavedSession(acc.id),
+    ownJids: acc.ownJids || [],
     stats: acc.stats,
     storedMessages: history.messages.filter(m => m.accountId === acc.id).length
   };
@@ -1077,7 +1501,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "GET" && url.pathname === "/ping") {
       return sendJson(res, 200, {
         ok: true, app: "ChatgenZ WA bridge", depsReady: !!baileys,
-        version: BRIDGE_VERSION, seq: history.seq,
+        version: BRIDGE_VERSION, bootId: BRIDGE_BOOT_ID, seq: history.seq,
         storedMessages: history.messages.length
       });
     }
@@ -1157,8 +1581,15 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && url.pathname === "/messages") {
       const since = Number(url.searchParams.get("since")) || 0;
-      const messages = history.messages.filter(m => m.seq > since);
-      return sendJson(res, 200, { ok: true, seq: history.seq, messages });
+      // Bila seq server mundur (riwayat lama/tertimpa), jangan biarkan
+      // dashboard menunggu seq yang tidak akan pernah tercapai:
+      // kirim ulang semua pesan tersimpan dan tandai reset.
+      const reset = since > history.seq;
+      const messages = reset ? history.messages.slice()
+        : history.messages.filter(m => m.seq > since);
+      return sendJson(res, 200, {
+        ok: true, seq: history.seq, bootId: BRIDGE_BOOT_ID, reset, messages
+      });
     }
     if (req.method === "POST" && url.pathname === "/send") {
       const body = await readBody(req);
@@ -1170,7 +1601,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const recorded = await sendWaMessage(acc, body.jid, text,
           { selfChat: body.selfChat === true });
-        return sendJson(res, 200, { ok: true, message: recorded, seq: history.seq });
+        return sendJson(res, 200, { ok: true, message: recorded, seq: history.seq, bootId: BRIDGE_BOOT_ID });
       } catch (e) {
         return sendJson(res, e.httpCode || 502, {
           ok: false, error: String(e && e.message || e), code: e.code || "send-failed"
@@ -1203,7 +1634,9 @@ if (require.main === module) {
 module.exports = {
   extractText, unwrapMessage, canonicalJid, normalizeJid, jidAliases,
   resolveKnownConversation, isPersonalJid, timestampMs,
-  handleWaMessage, rememberContacts, recordMessage, publicAccount,
+  handleWaMessage, handleChats, rememberContacts, recordMessage, publicAccount,
+  placeholderOrSkipReason, enrichAddressMapping, lookupRawMessage,
+  flushHistory, BRIDGE_BOOT_ID,
   sendWaMessage, chooseSendJid, plausiblePnJid, socketReady,
   isOwnJid, rememberOwnIdentity, peerAddress, learnLidPn, distinctPeerGroups,
   deliveryStatusOf, applyMessageUpdates, SendError,
