@@ -15,8 +15,11 @@
   const emojiBtn = document.getElementById("emojiBtn");
   const emojiPicker = document.getElementById("emojiPicker");
   const attachBtn = document.getElementById("attachBtn");
+  const editBanner = document.getElementById("editBanner");
+  const cancelEditBtn = document.getElementById("cancelEditBtn");
 
   let activeId = null;
+  let editingMsg = null;
   const replyIndex = {};
 
   function initials(name) {
@@ -93,14 +96,67 @@
     });
   }
 
+  // Linkifikasi aman: teks pengguna selalu masuk lewat textContent,
+  // hanya URL http/https/www yang menjadi elemen <a>. Tidak ada innerHTML
+  // dari teks pengguna, jadi tidak ada celah XSS.
+  function linkifiedText(text) {
+    const frag = document.createDocumentFragment();
+    const urlRe = /(https?:\/\/[^\s<>"']+|www\.[^\s<>"']+)/gi;
+    let last = 0;
+    let match;
+    while ((match = urlRe.exec(text)) !== null) {
+      let url = match[0];
+      // Tanda baca penutup kalimat bukan bagian URL.
+      const trail = url.match(/[.,;:!?)\]]+$/);
+      if (trail) url = url.slice(0, url.length - trail[0].length);
+      if (!url) continue;
+      if (match.index > last) {
+        frag.appendChild(document.createTextNode(text.slice(last, match.index)));
+      }
+      const a = document.createElement("a");
+      a.href = /^www\./i.test(url) ? "https://" + url : url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = url;
+      frag.appendChild(a);
+      last = match.index + url.length;
+      urlRe.lastIndex = last;
+    }
+    if (last < text.length) {
+      frag.appendChild(document.createTextNode(text.slice(last)));
+    }
+    return frag;
+  }
+
+  function startEdit(msg) {
+    editingMsg = msg;
+    messageInput.value = msg.text;
+    editBanner.hidden = false;
+    sendBtn.title = "Simpan edit";
+    messageInput.focus();
+  }
+
+  function cancelEdit() {
+    editingMsg = null;
+    messageInput.value = "";
+    editBanner.hidden = true;
+    sendBtn.title = "Kirim";
+  }
+
   function bubbleEl(msg) {
     const bubble = document.createElement("div");
     bubble.className = "bubble " + (msg.from === "me" ? "out" : "in");
     const text = document.createElement("span");
-    text.textContent = msg.text;
+    text.appendChild(linkifiedText(msg.text));
     const meta = document.createElement("span");
     meta.className = "meta";
-    meta.textContent = msg.time;
+    if (msg.edited) {
+      const edited = document.createElement("span");
+      edited.className = "edited-label";
+      edited.textContent = "(diedit) ";
+      meta.appendChild(edited);
+    }
+    meta.appendChild(document.createTextNode(msg.time));
     if (msg.from === "me") {
       const ticks = document.createElement("span");
       ticks.className = "ticks" + (msg.read ? " read" : "");
@@ -109,6 +165,19 @@
       meta.appendChild(ticks);
     }
     bubble.append(text, meta);
+    if (msg.from === "me") {
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "edit-btn";
+      editBtn.textContent = "✏️";
+      editBtn.title = "Edit pesan";
+      editBtn.setAttribute("aria-label", "Edit pesan");
+      editBtn.addEventListener("click", e => {
+        e.stopPropagation();
+        startEdit(msg);
+      });
+      bubble.appendChild(editBtn);
+    }
     return bubble;
   }
 
@@ -142,6 +211,7 @@
   }
 
   function openChat(id) {
+    cancelEdit();
     activeId = id;
     const contact = activeContact();
     contact.unread = 0;
@@ -162,6 +232,18 @@
     if (!contact || !text) return;
     messageInput.value = "";
     emojiPicker.hidden = true;
+
+    // Mode edit: simpan perubahan ke pesan lama, tandai (diedit).
+    if (editingMsg) {
+      if (text !== editingMsg.text) {
+        editingMsg.text = text;
+        editingMsg.edited = true;
+      }
+      cancelEdit();
+      renderMessages(contact);
+      renderChatList(searchInput.value);
+      return;
+    }
 
     const msg = { from: "me", text, time: nowTime(), date: "Hari ini", read: false };
     contact.messages.push(msg);
@@ -217,6 +299,10 @@
   });
   searchInput.addEventListener("input", () => renderChatList(searchInput.value));
   backBtn.addEventListener("click", () => app.classList.remove("chat-open"));
+  cancelEditBtn.addEventListener("click", () => { cancelEdit(); messageInput.focus(); });
+  messageInput.addEventListener("keydown", e => {
+    if (e.key === "Escape" && editingMsg) cancelEdit();
+  });
   attachBtn.addEventListener("click", () => {
     messageInput.value += "📎 ";
     messageInput.focus();
