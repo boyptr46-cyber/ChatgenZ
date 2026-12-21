@@ -328,6 +328,55 @@
     }
   });
 
+  // ---------- Tombol Update ----------
+  // Abu-abu = versi terbaru. Kuning cerah = ada commit baru di GitHub.
+  const updateBtn = document.getElementById("updateBtn");
+  const UPDATE_API = "https://api.github.com/repos/boyptr46-cyber/ChatgenZ/commits/main";
+  let runningSha = null;   // commit saat halaman dimuat
+  let latestSha = null;    // commit terbaru yang diketahui
+  try { runningSha = localStorage.getItem("chatgenz_sha") || null; } catch (e) { /* abaikan */ }
+
+  function markUpdate(available) {
+    updateBtn.classList.toggle("has-update", available);
+    updateBtn.title = available
+      ? "Ada versi baru! Klik untuk update"
+      : "Sudah versi terbaru";
+  }
+
+  function checkUpdate() {
+    fetch(UPDATE_API, { headers: { "Accept": "application/vnd.github+json" }, cache: "no-store" })
+      .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+      .then(data => {
+        if (!data || !data.sha) return;
+        latestSha = data.sha;
+        if (!runningSha) {
+          runningSha = latestSha;
+          try { localStorage.setItem("chatgenz_sha", runningSha); } catch (e) { /* abaikan */ }
+          markUpdate(false);
+        } else {
+          markUpdate(latestSha !== runningSha);
+        }
+      })
+      .catch(() => { /* gagal jaringan: tombol tetap abu-abu, tenang */ });
+  }
+
+  updateBtn.addEventListener("click", () => {
+    if (latestSha && runningSha && latestSha !== runningSha) {
+      try { localStorage.setItem("chatgenz_sha", latestSha); } catch (e) { /* abaikan */ }
+      const url = new URL(window.location.href);
+      url.searchParams.set("v", latestSha.slice(0, 8) + "-" + Date.now());
+      window.location.replace(url.toString());
+    } else {
+      checkUpdate();
+      const old = updateBtn.textContent;
+      updateBtn.textContent = "✓ Terbaru";
+      setTimeout(() => { updateBtn.textContent = old; }, 1800);
+    }
+  });
+
+  checkUpdate();
+  setInterval(checkUpdate, 60000);
+
   // ---------- Mulai ----------
   renderChatList("");
   if (window.innerWidth > 900) openChat(CONTACTS[0].id);
