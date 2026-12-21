@@ -239,3 +239,22 @@ body {
 @media (max-width: 900px) {
   .edit-github-link { font-size: 12px; padding: 6px 6px; }
 }
+
+/* ---------- Tombol Update ---------- */
+.update-btn {
+  border: none; cursor: pointer;
+  background: #d1d7db; color: #54656f;
+  font-size: 13px; font-weight: 600;
+  padding: 8px 12px; border-radius: 18px;
+  white-space: nowrap; transition: background .2s, color .2s;
+}
+.update-btn:hover { background: #bcc6cb; }
+.update-btn.has-update {
+  background: #ffd60a; color: #111b21;
+  box-shadow: 0 0 0 2px rgba(255,214,10,.45), 0 2px 8px rgba(0,0,0,.2);
+  animation: updatePulse 1.2s ease-in-out infinite;
+}
+@keyframes updatePulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
