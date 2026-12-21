@@ -731,6 +731,8 @@ const MEDIA_KINDS = [
   ["stickerMessage", "sticker", "[Stiker]"]
 ];
 function mediaInfoOf(message) {
+  const viewOnce = !!(message && (message.viewOnceMessage ||
+    message.viewOnceMessageV2 || message.viewOnceMessageV2Extension));
   const m = unwrapMessage(message);
   for (const [key, kind, label] of MEDIA_KINDS) {
     const node = m && m[key];
@@ -747,7 +749,8 @@ function mediaInfoOf(message) {
       size,
       seconds: Number(node.seconds) || null,
       ptt: kind === "audio" ? !!node.ptt : undefined,
-      status: "pending"
+      status: viewOnce ? "view-once" : "pending",
+      error: viewOnce ? "Media sekali lihat: buka di WhatsApp HP." : undefined
     };
   }
   return null;
@@ -820,6 +823,14 @@ function queueMediaDownload(acc, msg, recorded) {
     recorded.media = Object.assign({}, recorded.media, {
       status: "too-large",
       error: "Media lebih dari 16 MB, buka di WhatsApp HP."
+    });
+    recorded.seq = ++history.seq;
+    saveHistory();
+    return;
+  }
+  if (mediaQueue.length > 50) {
+    recorded.media = Object.assign({}, recorded.media, {
+      status: "failed", error: "Antrean unduh media penuh; buka di WhatsApp HP."
     });
     recorded.seq = ++history.seq;
     saveHistory();
@@ -2104,6 +2115,28 @@ async function connectAccount(accountId) {
     try { applyMessageUpdates(accountId, updates); } catch (e) { /* abaikan */ }
   });
 
+  sock.ev.on("messages.reaction", reactions => {
+    (reactions || []).forEach(item => {
+      try {
+        if (!item || !item.key || !item.reaction) return;
+        const fakeMsg = {
+          key: {
+            id: item.reaction.key && item.reaction.key.id,
+            remoteJid: item.key.remoteJid,
+            fromMe: !!(item.reaction.key && item.reaction.key.fromMe)
+          },
+          messageTimestamp: item.reaction.senderTimestampMs
+            ? Math.floor(Number(item.reaction.senderTimestampMs) / 1000)
+            : Math.floor(Date.now() / 1000)
+        };
+        applyReaction(acc, null, fakeMsg, {
+          targetId: String(item.key.id),
+          targetFromMe: !!item.key.fromMe,
+          emoji: String(item.reaction.text || "")
+        }, "reaction-event");
+      } catch (e) { /* abaikan */ }
+    });
+  });
   sock.ev.on("presence.update", update => {
     try { applyPresenceUpdate(accountId, update); } catch (e) { /* abaikan */ }
   });

@@ -403,11 +403,33 @@ def save_ai_settings(base_url, model, api_key, clear_key=False):
         raise ValueError("Alamat endpoint AI harus diawali http:// atau https://")
     if parsed.username or parsed.password:
         raise ValueError("Jangan taruh kunci di alamat endpoint; isi kolom kunci API.")
+    if parsed.query or parsed.fragment:
+        raise ValueError("Alamat endpoint AI tidak boleh berisi query/fragment.")
+    host = (parsed.hostname or "").lower()
+    is_loopback_host = host in ("localhost", "127.0.0.1", "::1")
+    if parsed.scheme == "http" and not is_loopback_host:
+        raise ValueError(
+            "Endpoint AI harus https (http hanya untuk AI lokal di perangkat ini).")
+    if parsed.port in (1878, 1879):
+        raise ValueError("Endpoint AI tidak boleh menunjuk dashboard/bridge ChatgenZ.")
+    try:
+        ip = ipaddress.ip_address(host)
+        if not ip.is_loopback and (ip.is_private or ip.is_link_local or ip.is_reserved):
+            raise ValueError("Endpoint AI tidak boleh alamat IP privat.")
+    except ValueError as exc:
+        if "privat" in str(exc):
+            raise
     model = (model or AI_DEFAULT_MODEL).strip()[:120]
     if not model:
         raise ValueError("Model AI wajib diisi.")
     with _ai_lock:
         current = ai_settings()
+        old_host = (urllib.parse.urlparse(current["baseUrl"]).hostname or "").lower()
+        if current["apiKey"] and not api_key and not clear_key and \
+                old_host and old_host != (parsed.hostname or "").lower():
+            raise ValueError(
+                "Host endpoint AI berubah: masukkan kunci API lagi agar "
+                "kunci lama tidak terkirim ke host baru.")
         key = "" if clear_key else (api_key.strip() if api_key else current["apiKey"])
         data = {"baseUrl": base_url, "model": model, "apiKey": key}
         os.makedirs(os.path.dirname(AI_SETTINGS_FILE), exist_ok=True)
@@ -462,9 +484,13 @@ def ai_chat(messages, system_prompt=None):
             "Authorization": "Bearer " + data["apiKey"],
         },
     )
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+    opener = urllib.request.build_opener(NoRedirect)
     try:
-        with urllib.request.urlopen(req, timeout=90) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+        with opener.open(req, timeout=90) as resp:
+            payload = json.loads(resp.read(262144).decode("utf-8"))
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
@@ -847,6 +873,12 @@ class Handler(SimpleHTTPRequestHandler):
 
 
     def _is_loopback(self):
+        # Tailscale Serve mem-proxy dari HP ke 127.0.0.1; request itu
+        # BUKAN PC ini sendiri dan tetap wajib PIN/sesi.
+        host = (self.headers.get("Host") or "").lower()
+        if host.endswith(".ts.net") or self.headers.get("X-Forwarded-For") \
+                or self.headers.get("Tailscale-User-Login"):
+            return False
         try:
             return ipaddress.ip_address(self.client_address[0]).is_loopback
         except (ValueError, IndexError):
@@ -898,6 +930,9 @@ class Handler(SimpleHTTPRequestHandler):
                                  "error": "Terlalu banyak PIN salah. Tunggu 5 menit."})
             return
         length = int(self.headers.get("Content-Length") or 0)
+        if length > 1024:
+            self.send_json(413, {"ok": False, "error": "Permintaan terlalu besar."})
+            return
         try:
             pin = str(json.loads(self.rfile.read(length) or b"{}").get("pin") or "")
         except ValueError:
@@ -1017,9 +1052,13 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(end - start + 1 if size else 0))
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Cache-Control", "private, no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        safe_inline = ext in (".jpg", ".jpeg", ".png", ".webp", ".gif",
+                              ".mp4", ".webm", ".ogg", ".mp3", ".m4a", ".wav")
         self.send_header(
             "Content-Disposition",
-            '%s; filename="%s"' % ("attachment" if download else "inline", name))
+            '%s; filename="%s"' % (
+                "attachment" if download or not safe_inline else "inline", name))
         self.end_headers()
         with open(full, "rb") as fh:
             fh.seek(start)

@@ -976,7 +976,7 @@
     const media = msg.media || {};
     const url = typeof media.url === "string" &&
       media.url.startsWith("/__chatgenz/media/") ? media.url : null;
-    if (media.status === "too-large" || media.status === "failed") {
+    if (media.status === "too-large" || media.status === "failed" || media.status === "view-once") {
       const note = document.createElement("div");
       note.className = "media-note";
       note.textContent = (media.label || "[Media]") + " " +
