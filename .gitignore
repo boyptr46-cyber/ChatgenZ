@@ -1,0 +1,8 @@
+# Dependensi Node (diinstal otomatis oleh run.bat)
+node_modules/
+
+# Data lokal WhatsApp: sesi login 4 akun + riwayat chat.
+# JANGAN PERNAH di-push ke GitHub — ini kredensial login WhatsApp.
+data/
+
+__pycache__/

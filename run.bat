@@ -26,6 +26,7 @@ echo ============================================
 rem Tutup server lama di port 1878 otomatis, tanpa Ctrl+C dan tanpa
 rem prompt Y/N, supaya update dan server baru tidak bentrok.
 call :stopserver
+call :stopbridge
 
 where git >nul 2>nul
 if errorlevel 1 goto nogit
@@ -77,6 +78,21 @@ echo Unduh dan pasang Git dari https://git-scm.com/download/win
 echo lalu jalankan run.bat lagi. Server lokal tetap dijalankan sekarang.
 
 :run
+rem Dependensi WhatsApp (Node/Baileys) dipasang sekali secara otomatis,
+rem tanpa prompt. Bila Node belum ada, dashboard tetap jalan tanpa WA.
+if exist "node_modules\@whiskeysockets\baileys" goto deps_ok
+where npm >nul 2>nul
+if errorlevel 1 goto nonode
+echo.
+echo Memasang dependensi WhatsApp, sekali saja, mohon tunggu...
+call npm install --no-audit --no-fund
+if errorlevel 1 echo [Peringatan] npm install gagal, fitur WhatsApp belum bisa dipakai.
+goto deps_ok
+:nonode
+echo.
+echo [Peringatan] Node.js belum terpasang, fitur WhatsApp 4 akun belum bisa dipakai.
+echo Unduh Node.js LTS dari https://nodejs.org lalu jalankan run.bat lagi.
+:deps_ok
 echo.
 echo Menjalankan ChatgenZ di http://localhost:1878
 rem Server dijalankan tersembunyi (pythonw / jendela hidden), jadi jendela
@@ -148,4 +164,14 @@ for /f "tokens=5" %%P in ('netstat -ano 2^>nul ^| findstr /R /C:":1878 .*LISTENI
     if not "%%P"=="0" if not "%%P"=="4" taskkill /F /PID %%P >nul 2>nul
 )
 timeout /t 1 /nobreak >nul
+exit /b
+
+rem ---------------------------------------------------------------
+rem Tutup jembatan WhatsApp lama di port 1879 agar versi barunya
+rem yang jalan setelah update. Sesi login di folder data tidak disentuh.
+:stopbridge
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$c = Get-NetTCPConnection -LocalPort 1879 -State Listen -ErrorAction SilentlyContinue; foreach ($x in $c) { $p = Get-Process -Id $x.OwningProcess -ErrorAction SilentlyContinue; if ($p -and $p.Id -gt 4) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }"
+for /f "tokens=5" %%P in ('netstat -ano 2^>nul ^| findstr /R /C:":1879 .*LISTENING"') do (
+    if not "%%P"=="0" if not "%%P"=="4" taskkill /F /PID %%P >nul 2>nul
+)
 exit /b

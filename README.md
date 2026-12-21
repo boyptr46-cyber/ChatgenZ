@@ -2,9 +2,16 @@
 
 Dashboard inbox omnichannel: chat dari WhatsApp, Instagram, Facebook Messenger, Telegram, Email, dan Live Chat website dalam satu layar. Dibangun dengan HTML, CSS, dan JavaScript murni — tanpa framework dan tanpa build step.
 
-> Catatan jujur: ini **tampilan contoh** dashboard omnichannel. Belum tersambung ke akun WhatsApp, Instagram, Facebook, Telegram, Email, atau Live Chat asli — data pelanggan di dalamnya contoh berbahasa Indonesia, pesan tidak dikirim ke server mana pun, dan kontak tidak membalas otomatis.
+> Catatan jujur: **WhatsApp tersambung asli ke 4 akun pribadi** (Marketing, Desain, Toko, Engineer) lewat jembatan lokal `wa/bridge.js`. Saluran lain (Instagram, Facebook, Telegram, Email, Live Chat) masih **tampilan contoh** — belum tersambung akun asli dan kontaknya tidak membalas otomatis.
+>
+> ⚠️ Jembatan WhatsApp memakai library tidak resmi **Baileys** yang meniru WhatsApp Web, **bukan** WhatsApp Business API resmi Meta. Secara aturan WhatsApp program tidak resmi dilarang, jadi risiko pembatasan/blokir nomor tetap ada meski pemakaian personal wajar. Pakai hanya untuk membalas orang yang chat duluan (tidak ada fitur kirim massal/broadcast), jangan kirim pesan berantai ke nomor asing, dan nomor tetap aktif serta sesekali dipakai manual di HP.
 
 ## Fitur
+
+- **WhatsApp 4 akun asli**: panel "📱 Akun WhatsApp" di kiri berisi 4 akun — Marketing, Desain, Toko, Engineer — masing-masing dengan status (belum login, menunggu scan QR, terhubung, terputus), tombol Hubungkan yang menampilkan QR untuk di-scan dari HP, dan tombol Putuskan
+- Pesan masuk dari tiap akun muncul di inbox dengan chip akun asalnya dan terpisah per topik; ada **filter per akun WhatsApp** selain filter saluran
+- Balas dari dashboard terkirim lewat akun yang benar ke orang yang benar. Hanya bisa membalas percakapan yang sudah masuk — tidak ada kirim ke nomor baru dan tidak ada broadcast/massal
+- Sesi login tiap akun dan riwayat chat tersimpan lokal di folder `data/` di PC ini (di-gitignore, tidak pernah di-push ke GitHub), jadi tidak hilang saat server restart dan akun tersambung lagi otomatis
 
 - **Rail filter saluran** di kiri: Semua saluran, WhatsApp, Instagram, Facebook Messenger, Telegram, Email, Live Chat — tiap saluran ada ikon berwarna khas, jumlah percakapan, dan badge belum dibaca. Klik untuk menyaring inbox
 - Tiap chat ada badge ikon saluran di avatar, chip nama saluran, label topik (stok, ongkir, komplain, dan lain-lain), pratinjau pesan, jam, dan badge belum dibaca
@@ -32,13 +39,17 @@ Dashboard inbox omnichannel: chat dari WhatsApp, Instagram, Facebook Messenger, 
 
 ## Cara menjalankan
 
+Syarat WhatsApp asli: **Node.js LTS** terpasang (https://nodejs.org) selain Python dan Git. Dependensi WhatsApp (`npm install`) dipasang otomatis sekali oleh `run.bat` tanpa prompt.
+
 Di Windows, jalankan **`run.bat`**:
 
-1. Server lama di port 1878 ditutup otomatis dulu — tanpa Ctrl+C dan tanpa prompt Y/N.
+1. Server lama di port 1878 dan jembatan WhatsApp lama di port 1879 ditutup otomatis dulu — tanpa Ctrl+C dan tanpa prompt Y/N. Sesi login WhatsApp di folder `data/` tidak disentuh.
 2. Update ditarik otomatis dari GitHub (folder yang belum tersambung akan disambungkan; file lokal yang berubah ditimpa versi GitHub). Status berhasil/gagal tampil beberapa detik supaya sempat terbaca.
-3. Server menyala **tersembunyi** (lewat `pythonw`, atau jendela hidden bila `pythonw` tidak ada), browser terbuka ke http://localhost:1878, lalu jendela CMD tertutup sendiri.
+3. Dependensi WhatsApp dipasang sekali bila belum ada.
+4. Server dan jembatan WhatsApp menyala **tersembunyi**, browser terbuka ke http://localhost:1878, lalu jendela CMD tertutup sendiri.
+5. Di dashboard, klik **📱 Akun WhatsApp**, tekan Hubungkan pada akun Marketing, lalu scan QR dari HP nomor itu (WhatsApp → Perangkat tertaut → Tautkan perangkat). Ulangi untuk Desain, Toko, dan Engineer.
 
-Untuk menghentikan server tersembunyi itu, jalankan **`stop.bat`** — hanya proses yang mendengarkan port 1878 yang ditutup.
+Untuk menghentikan server dan jembatan WhatsApp tersembunyi itu, jalankan **`stop.bat`** — hanya proses di port 1878 dan 1879 yang ditutup, sesi login tidak dihapus.
 
 Update juga bisa dari dalam aplikasi: bila tombol Update menyala kuning cerah, klik tombol itu. Server menutup dirinya, menarik update dari GitHub, menyala lagi tersembunyi, dan halaman memuat ulang otomatis.
 
@@ -59,7 +70,10 @@ index.html      # kerangka halaman
 css/style.css   # seluruh tampilan
 js/data.js      # data contoh pelanggan omnichannel
 js/app.js       # logika interaksi chat
-server.py       # server lokal tersembunyi port 1878 + endpoint update
-run.bat         # tutup server lama, auto update GitHub, jalankan tersembunyi
-stop.bat        # hentikan server tersembunyi di port 1878
+server.py       # server lokal tersembunyi port 1878 + endpoint update + proxy WhatsApp
+wa/bridge.js    # jembatan WhatsApp 4 akun (Baileys) di 127.0.0.1:1879
+package.json    # dependensi Node jembatan WhatsApp
+run.bat         # tutup server lama, auto update GitHub, npm install sekali, jalankan tersembunyi
+stop.bat        # hentikan server (1878) dan jembatan WhatsApp (1879)
+data/           # sesi login WhatsApp + riwayat chat lokal (di-gitignore, jangan di-push)
 ```

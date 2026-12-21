@@ -531,3 +531,43 @@ body { background: linear-gradient(135deg, #0b2536 0, #0e3a4d 220px, #dfe7ee 220
   .app.chat-open .sidebar { display: none; }
   .chat-area { flex: 1; min-height: 0; }
 }
+
+/* ---------- Akun WhatsApp 4 akun ---------- */
+.wa-accounts-btn {
+  margin-top: 10px; width: 100%; padding: 10px 12px; border: none; cursor: pointer;
+  border-radius: 10px; background: #25d366; color: #07301b;
+  font-size: 13.5px; font-weight: 800; text-align: left;
+}
+.wa-accounts-btn:hover { background: #1fbd5a; }
+.wa-accounts-status { font-weight: 600; font-size: 12px; opacity: .85; }
+.wa-account-card {
+  border: 1px solid var(--wa-border); border-radius: 14px;
+  padding: 14px 16px; margin-bottom: 12px; background: #fbfcfd;
+}
+.wa-account-top { display: flex; align-items: center; gap: 10px; }
+.wa-account-name { font-size: 16px; font-weight: 800; flex: 1; }
+.wa-status-badge {
+  font-size: 11.5px; font-weight: 800; padding: 4px 10px; border-radius: 999px;
+  background: #eef2f5; color: #54656f; white-space: nowrap;
+}
+.wa-status-badge.terhubung { background: #d9fdd3; color: #146c2e; }
+.wa-status-badge.menunggu-qr { background: #fdf3c6; color: #6b5d1f; }
+.wa-status-badge.terputus { background: #fde3e3; color: #8c1d1d; }
+.wa-account-phone { font-size: 13px; color: var(--wa-muted); margin-top: 4px; }
+.wa-account-error { font-size: 12.5px; color: #8c1d1d; margin-top: 6px; line-height: 1.5; }
+.wa-qr-wrap { text-align: center; margin: 12px 0 4px; }
+.wa-qr-wrap img { width: 240px; height: 240px; border: 1px solid var(--wa-border); border-radius: 12px; background: #fff; }
+.wa-qr-hint { font-size: 12.5px; color: var(--wa-muted); line-height: 1.55; margin-top: 8px; }
+.wa-account-actions { display: flex; gap: 8px; margin-top: 12px; }
+.wa-warning {
+  font-size: 12.5px; line-height: 1.6; color: #6b5d1f;
+  background: #fdf3c6; border-radius: 10px; padding: 11px 13px; margin-bottom: 14px;
+}
+.account-chip {
+  font-size: 11px; font-weight: 700; color: #146c2e;
+  background: #d9fdd3; padding: 3px 8px; border-radius: 999px; white-space: nowrap;
+}
+@media (max-width: 900px) {
+  .wa-accounts-btn { width: auto; margin-top: 0; white-space: nowrap; }
+  #accountFilters { flex-direction: row; }
+}

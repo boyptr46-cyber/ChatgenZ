@@ -8,6 +8,9 @@ Selain menyajikan file statis, server ini menyediakan endpoint khusus:
                               terbaru dari GitHub, lalu menyala lagi
                               tersembunyi. Halaman menunggu ping lalu
                               memuat ulang dirinya.
+  /__chatgenz/wa/...       -> proxy ke jembatan WhatsApp lokal
+                              (wa/bridge.js, Baileys, 127.0.0.1:1879):
+                              akun, QR, pesan masuk, dan balas pesan.
 
 Endpoint update hanya menerima permintaan dari halaman ChatgenZ sendiri
 (header khusus + Host/Origin localhost), jadi situs lain tidak bisa
@@ -22,6 +25,8 @@ import socket
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 import threading
 import time
 from functools import partial
@@ -33,6 +38,9 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_URL = "https://github.com/boyptr46-cyber/ChatgenZ.git"
 LOG_FILE = os.path.join(tempfile.gettempdir(), "chatgenz-update.log")
 IS_WINDOWS = os.name == "nt"
+WA_PORT = 1879
+WA_BRIDGE = os.path.join(BASE_DIR, "wa", "bridge.js")
+WA_PID_FILE = os.path.join(BASE_DIR, "data", "wa-bridge.pid")
 
 
 def log(message):
@@ -60,10 +68,10 @@ def pythonw_executable():
     return exe
 
 
-def port_listening():
+def port_listening(port=PORT):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(0.5)
-        return sock.connect_ex((HOST, PORT)) == 0
+        return sock.connect_ex((HOST, port)) == 0
 
 
 def run_git(args, timeout=120):
@@ -120,12 +128,81 @@ def start_server_hidden():
     )
 
 
+
+def ensure_wa_deps():
+    """Pasang dependensi Node jembatan WhatsApp sekali bila belum ada."""
+    if os.path.isdir(os.path.join(BASE_DIR, "node_modules", "@whiskeysockets", "baileys")):
+        return True
+    npm = shutil.which("npm")
+    if not npm:
+        log("npm tidak ditemukan, jembatan WhatsApp tidak bisa dipasang.")
+        return False
+    log("Memasang dependensi WhatsApp (npm install), sekali saja...")
+    try:
+        result = subprocess.run(
+            [npm, "install", "--no-audit", "--no-fund"],
+            cwd=BASE_DIR,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=600,
+            **hidden_kwargs(),
+        )
+        log("npm install -> %s\n%s" % (result.returncode, (result.stdout or "").strip()[-2000:]))
+        return result.returncode == 0
+    except Exception as exc:
+        log("npm install gagal: %r" % (exc,))
+        return False
+
+
+def start_wa_bridge():
+    """Nyalakan wa/bridge.js tersembunyi bila belum jalan."""
+    if port_listening(WA_PORT):
+        return
+    node = shutil.which("node")
+    if not node or not os.path.exists(WA_BRIDGE):
+        log("Node.js tidak ditemukan, jembatan WhatsApp tidak dijalankan.")
+        return
+    if not ensure_wa_deps():
+        return
+    try:
+        os.makedirs(os.path.join(BASE_DIR, "data"), exist_ok=True)
+        proc = subprocess.Popen(
+            [node, WA_BRIDGE],
+            cwd=BASE_DIR,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            **hidden_kwargs(),
+        )
+        with open(WA_PID_FILE, "w", encoding="utf-8") as fh:
+            fh.write(str(proc.pid))
+        log("Jembatan WhatsApp dinyalakan (PID %s)." % proc.pid)
+    except Exception as exc:
+        log("Jembatan WhatsApp gagal dinyalakan: %r" % (exc,))
+
+
+def stop_wa_bridge():
+    """Tutup jembatan WhatsApp lama (dipakai sebelum update)."""
+    try:
+        with open(WA_PID_FILE, encoding="utf-8") as fh:
+            pid = int(fh.read().strip())
+    except (OSError, ValueError):
+        return
+    if pid and pid != os.getpid():
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+
 def apply_update(old_pid):
     """Dijalankan sebagai proses terpisah oleh endpoint update.
 
     Menutup server lama (tanpa Ctrl+C), menarik update, menyalakan lagi.
     """
     log("Update dimulai, menutup server lama PID %s." % old_pid)
+    stop_wa_bridge()
     if old_pid and old_pid != os.getpid():
         try:
             os.kill(old_pid, signal.SIGTERM)
@@ -178,25 +255,74 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+
+    def _local_ok(self, header):
+        host = (self.headers.get("Host") or "").lower()
+        origin = (self.headers.get("Origin") or "").lower()
+        allowed_hosts = {"localhost:%d" % PORT, "127.0.0.1:%d" % PORT}
+        allowed_origins = {"http://" + h for h in allowed_hosts}
+        return (
+            self.headers.get(header) == "1"
+            and host in allowed_hosts
+            and (not origin or origin in allowed_origins)
+        )
+
+    def proxy_wa(self):
+        """Teruskan /__chatgenz/wa/... ke jembatan WhatsApp lokal."""
+        if not self._local_ok("X-ChatgenZ-WA"):
+            self.send_json(403, {"ok": False, "error": "forbidden"})
+            return
+        rest = self.path[len("/__chatgenz/wa"):] or "/"
+        body = None
+        if self.command == "POST":
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length else b"{}"
+        req = urllib.request.Request(
+            "http://%s:%d%s" % (HOST, WA_PORT, rest),
+            data=body,
+            method=self.command,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                payload = resp.read()
+                code = resp.status
+        except urllib.error.HTTPError as exc:
+            payload = exc.read()
+            code = exc.code
+        except Exception:
+            # Bridge belum jalan: coba nyalakan, lalu beri tahu halaman.
+            threading.Thread(target=start_wa_bridge, daemon=True).start()
+            self.send_json(503, {
+                "ok": False,
+                "error": "Jembatan WhatsApp belum jalan. Pastikan Node.js terpasang, "
+                         "lalu jalankan run.bat lagi (dependensi dipasang otomatis sekali).",
+            })
+            return
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(payload)
+
     def do_GET(self):
+        if self.path.split("?")[0].startswith("/__chatgenz/wa/"):
+            self.proxy_wa()
+            return
         if self.path.split("?")[0] == "/__chatgenz/ping":
             self.send_json(200, {"ok": True, "app": "ChatgenZ"})
             return
         super().do_GET()
 
     def do_POST(self):
+        if self.path.split("?")[0].startswith("/__chatgenz/wa/"):
+            self.proxy_wa()
+            return
         if self.path.split("?")[0] != "/__chatgenz/update":
             self.send_json(404, {"ok": False, "error": "not found"})
             return
-        host = (self.headers.get("Host") or "").lower()
-        origin = (self.headers.get("Origin") or "").lower()
-        allowed_hosts = {"localhost:%d" % PORT, "127.0.0.1:%d" % PORT}
-        allowed_origins = {"http://" + h for h in allowed_hosts}
-        if (
-            self.headers.get("X-ChatgenZ-Update") != "1"
-            or host not in allowed_hosts
-            or (origin and origin not in allowed_origins)
-        ):
+        if not self._local_ok("X-ChatgenZ-Update"):
             self.send_json(403, {"ok": False, "error": "forbidden"})
             return
 
@@ -222,6 +348,7 @@ def main():
             old_pid = 0
         apply_update(old_pid)
         return
+    threading.Thread(target=start_wa_bridge, daemon=True).start()
     handler = partial(Handler, directory=BASE_DIR)
     with ThreadingHTTPServer((HOST, PORT), handler) as httpd:
         httpd.daemon_threads = True

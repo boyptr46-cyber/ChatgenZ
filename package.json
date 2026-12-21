@@ -1,0 +1,16 @@
+{
+  "name": "chatgenz",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ChatgenZ Omnichannel — dashboard lokal + jembatan WhatsApp 4 akun",
+  "scripts": {
+    "wa": "node wa/bridge.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.2.4",
+    "qrcode": "^1.5.4"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
