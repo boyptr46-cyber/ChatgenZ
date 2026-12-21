@@ -1307,7 +1307,10 @@
 
   // ---------- Sinkronisasi pesan WhatsApp asli ----------
   function waPhoneOf(jid) {
-    return "+" + String(jid || "").split("@")[0].split(":")[0];
+    const value = String(jid || "");
+    // Alamat @lid bukan nomor telepon; jangan tampilkan sebagai nomor.
+    if (value.endsWith("@lid")) return "Kontak WhatsApp";
+    return "+" + value.split("@")[0].split(":")[0];
   }
   function waDateLabel(ts) {
     const d = new Date(ts);
@@ -1324,54 +1327,102 @@
 
   // Gabungkan pesan dari jembatan WA ke daftar chat. Tiap percakapan
   // melekat pada akun asalnya, jadi topik tiap akun tidak tercampur.
-  function mergeWaMessages(messages, isOwnSend) {
+  // baselineSeq: pesan dengan seq <= baseline adalah riwayat lama
+  // (history sync / muatan pertama), tidak dihitung belum dibaca.
+  let waBaselineSeq = null;
+  function mergeWaMessages(messages, isOwnSend, baselineSeq) {
     let changed = false;
     let activeChanged = false;
     (messages || []).forEach(m => {
-      const contactId = "wa:" + m.accountId + ":" + m.jid;
-      let contact = CONTACTS.find(c => c.id === contactId) ||
-        deletedChats.find(c => c.id === contactId);
-      const accountName = (WA_ACCOUNTS.find(a => a.id === m.accountId) || {}).name || m.accountName;
-      if (!contact) {
-        contact = {
-          id: contactId,
-          name: m.pushName || waPhoneOf(m.jid),
-          color: AVATAR_COLORS[Math.abs(m.jid.split("").reduce((a, ch) => a + ch.charCodeAt(0), 0)) % AVATAR_COLORS.length],
-          status: "WhatsApp · " + accountName,
-          channel: "whatsapp",
-          tag: accountName,
-          waAccountId: m.accountId,
-          waAccountName: accountName,
-          waJid: m.jid,
-          unread: 0,
-          messages: []
-        };
-        ensureUA(contact);
-        CONTACTS.unshift(contact);
-        changed = true;
+      try {
+        if (!m || !m.accountId || !m.jid || typeof m.text !== "string") return;
+        const contactId = "wa:" + m.accountId + ":" + m.jid;
+        let contact = CONTACTS.find(c => c.id === contactId);
+        const inDeleted = !contact && deletedChats.find(c => c.id === contactId);
+        if (inDeleted) contact = inDeleted;
+        const accountName = (WA_ACCOUNTS.find(a => a.id === m.accountId) || {}).name ||
+          m.accountName || m.accountId;
+        if (!contact) {
+          contact = {
+            id: contactId,
+            name: (!m.fromMe && m.pushName) || waPhoneOf(m.jid),
+            color: AVATAR_COLORS[Math.abs(String(m.jid).split("").reduce((a, ch) => a + ch.charCodeAt(0), 0)) % AVATAR_COLORS.length],
+            status: "WhatsApp · " + accountName,
+            channel: "whatsapp",
+            tag: accountName,
+            waAccountId: m.accountId,
+            waAccountName: accountName,
+            waJid: m.jid,
+            unread: 0,
+            messages: []
+          };
+          ensureUA(contact);
+          CONTACTS.unshift(contact);
+          changed = true;
+        }
+        if (!Array.isArray(contact.messages)) contact.messages = [];
+        contact.channel = "whatsapp";
+        contact.waAccountId = m.accountId;
+        contact.waAccountName = accountName;
+        contact.waJid = m.jid;
+        if (!m.fromMe && m.pushName &&
+            (contact.name === waPhoneOf(m.jid) || contact.name === "Kontak WhatsApp")) {
+          contact.name = m.pushName;
+        }
+        const existing = contact.messages.find(x => x.waId === m.id);
+        const isNew = !existing;
+        if (existing) {
+          // Placeholder dekripsi yang kini terbaca: perbarui isinya.
+          if (existing.text !== m.text) {
+            existing.text = m.text;
+            changed = true;
+            if (contact.id === activeId) activeChanged = true;
+          } else {
+            return;
+          }
+        } else {
+          contact.messages.push({
+            waId: m.id,
+            from: m.fromMe ? "me" : "them",
+            text: m.text,
+            time: waTimeLabel(m.timestamp),
+            date: waDateLabel(m.timestamp),
+            ts: m.timestamp,
+            read: false
+          });
+          contact.messages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+          changed = true;
+        }
+        const isFresh = baselineSeq === null || baselineSeq === undefined ||
+          (m.seq || 0) > baselineSeq;
+        if (isNew && !m.fromMe && !isOwnSend && isFresh) {
+          // Riwayat lama dari history sync tidak membanjiri badge.
+          if (contact.id !== activeId &&
+              (m.timestamp || 0) > Date.now() - 6 * 3600000) {
+            contact.unread = (contact.unread || 0) + 1;
+          }
+          // Chat terhapus yang menerima pesan baru hidup lagi di Inbox,
+          // bukan tertelan diam-diam di tempat sampah.
+          if (inDeleted) {
+            deletedChats.splice(deletedChats.indexOf(contact), 1);
+            CONTACTS.unshift(contact);
+          }
+          // Bila filter saluran/akun aktif menyembunyikan chat yang baru
+          // masuk, pindah filter ke akun itu agar pesannya terlihat.
+          if ((activeChannel !== "all" && activeChannel !== "whatsapp") ||
+              (activeAccount !== "all" && activeAccount !== m.accountId)) {
+            activeChannel = "whatsapp";
+            activeAccount = m.accountId;
+          }
+        }
+        // Percakapan aktif paling atas seperti WhatsApp.
+        const idx = CONTACTS.indexOf(contact);
+        if (idx > 0) { CONTACTS.splice(idx, 1); CONTACTS.unshift(contact); }
+        if (contact.id === activeId) activeChanged = true;
+      } catch (e) {
+        // Satu pesan rusak tidak boleh menghentikan polling selamanya.
+        if (window.console) console.warn("Pesan WA dilewati:", e);
       }
-      if (!m.fromMe && m.pushName && contact.name === waPhoneOf(m.jid)) {
-        contact.name = m.pushName;
-      }
-      if (contact.messages.some(x => x.waId === m.id)) return;
-      contact.messages.push({
-        waId: m.id,
-        from: m.fromMe ? "me" : "them",
-        text: m.text,
-        time: waTimeLabel(m.timestamp),
-        date: waDateLabel(m.timestamp),
-        ts: m.timestamp,
-        read: false
-      });
-      contact.messages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
-      if (!m.fromMe && !isOwnSend && contact.id !== activeId && waLastSeq > 0) {
-        contact.unread = (contact.unread || 0) + 1;
-      }
-      // Percakapan aktif paling atas seperti WhatsApp.
-      const idx = CONTACTS.indexOf(contact);
-      if (idx > 0) { CONTACTS.splice(idx, 1); CONTACTS.unshift(contact); }
-      if (contact.id === activeId) activeChanged = true;
-      changed = true;
     });
     if (changed) {
       saveData();
@@ -1385,12 +1436,15 @@
   function pollWaMessages() {
     return waFetch("/messages?since=" + waLastSeq)
       .then(data => {
-        const first = waLastSeq === 0;
-        if (data.messages && data.messages.length) mergeWaMessages(data.messages, false);
+        const first = waBaselineSeq === null;
+        if (first) waBaselineSeq = data.seq || 0;
+        if (data.messages && data.messages.length) {
+          mergeWaMessages(data.messages, false, waBaselineSeq);
+        }
         if (data.seq) waLastSeq = Math.max(waLastSeq, data.seq);
         if (first) renderChatList(searchInput.value);
       })
-      .catch(() => { /* bridge belum jalan: dashboard contoh tetap berfungsi */ });
+      .catch(() => { /* bridge belum jalan: dashboard tetap berfungsi */ });
   }
 
   function refreshWaAccounts() {
@@ -1520,6 +1574,16 @@
           phone.className = "wa-account-phone";
           phone.textContent = acc.phone;
           card.appendChild(phone);
+        }
+        if (acc.stats) {
+          const diag = document.createElement("div");
+          diag.className = "wa-account-phone";
+          const total = (acc.stats.received || 0) + (acc.stats.imported || 0);
+          diag.textContent = "Pesan masuk: " + total +
+            (acc.storedMessages ? " · tersimpan " + acc.storedMessages : "") +
+            (acc.stats.lastMessageAt
+              ? " · terakhir " + waTimeLabel(acc.stats.lastMessageAt) : "");
+          card.appendChild(diag);
         }
         if (acc.lastError) {
           const err = document.createElement("div");

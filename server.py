@@ -184,17 +184,41 @@ def start_wa_bridge():
 
 
 def stop_wa_bridge():
-    """Tutup jembatan WhatsApp lama (dipakai sebelum update)."""
+    """Tutup jembatan WhatsApp lama (dipakai sebelum update).
+
+    Selain PID tersimpan, proses yang masih mendengarkan port bridge
+    juga ditutup: bila file PID hilang/basi, bridge versi lama tidak
+    boleh tetap hidup dan menelan update (pesan masuk tidak tampil).
+    """
     try:
         with open(WA_PID_FILE, encoding="utf-8") as fh:
             pid = int(fh.read().strip())
     except (OSError, ValueError):
-        return
+        pid = 0
     if pid and pid != os.getpid():
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
+    for _ in range(30):  # tunggu port bridge bebas, maks ~3 detik
+        if not port_listening(WA_PORT):
+            return
+        time.sleep(0.1)
+    if IS_WINDOWS:
+        subprocess.run(
+            [
+                "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+                "Get-NetTCPConnection -LocalPort %d -State Listen -ErrorAction SilentlyContinue "
+                "| ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }" % WA_PORT,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            **hidden_kwargs(),
+        )
+        for _ in range(30):
+            if not port_listening(WA_PORT):
+                break
+            time.sleep(0.1)
 
 def apply_update(old_pid):
     """Dijalankan sebagai proses terpisah oleh endpoint update.

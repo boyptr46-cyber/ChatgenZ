@@ -20,12 +20,35 @@ const path = require("path");
 
 const HOST = "127.0.0.1";
 const PORT = 1879;
+const BRIDGE_VERSION = 2;
 const BASE_DIR = path.join(__dirname, "..");
-const DATA_DIR = path.join(BASE_DIR, "data");
+// Env hanya untuk uji terisolasi; pemakaian normal selalu folder data/.
+const DATA_DIR = process.env.CHATGENZ_DATA_DIR || path.join(BASE_DIR, "data");
 const AUTH_ROOT = path.join(DATA_DIR, "wa-auth");
 const HISTORY_FILE = path.join(DATA_DIR, "wa-history.json");
 const ACCOUNTS_FILE = path.join(DATA_DIR, "wa-accounts.json");
+const LOG_FILE = path.join(DATA_DIR, "wa-bridge.log");
 const MAX_HISTORY = 5000;
+const MAX_HISTORY_IMPORT = 500; // pesan terbaru per history sync
+const PLACEHOLDER_TEXT = "[Pesan belum terbaca — buka WhatsApp di HP]";
+
+// Diagnostik ringkas ke data/wa-bridge.log (tanpa isi pesan, nomor
+// disamarkan) agar kegagalan pesan masuk terlihat, bukan diam saja.
+function logDiag(event, detail) {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    try {
+      if (fs.statSync(LOG_FILE).size > 262144) fs.truncateSync(LOG_FILE, 0);
+    } catch (e) { /* belum ada log */ }
+    fs.appendFileSync(LOG_FILE,
+      new Date().toISOString() + " " + event +
+      (detail ? " " + JSON.stringify(detail) : "") + "\n");
+  } catch (e) { /* log tidak boleh menjatuhkan bridge */ }
+}
+function maskJid(jid) {
+  const user = String(jid || "").split("@")[0];
+  return user.length > 4 ? "***" + user.slice(-4) : "***";
+}
 
 const DEFAULT_ACCOUNTS = [
   { id: "marketing", name: "Marketing" },
@@ -90,7 +113,10 @@ function ensureState(a) {
       sock: null,
       manualStop: false,
       reconnectTimer: null,
-      reconnectDelay: 3000
+      reconnectDelay: 3000,
+      stats: { received: 0, imported: 0, skipped: 0, lastMessageAt: null, lastEventAt: null },
+      contactNames: {}, // jid -> nama dari kontak/history sync
+      lidToPn: {} // jid @lid -> jid nomor telepon
     };
   }
   state[a.id].name = a.name;
@@ -121,21 +147,34 @@ function saveHistory() {
     } catch (e) { /* abaikan, coba lagi pada pesan berikutnya */ }
   }, 300);
 }
-const seenIds = new Set();
+const seenIds = new Map(); // "accountId:id" -> pesan tersimpan
 function recordMessage(msg) {
   const key = msg.accountId + ":" + msg.id;
-  if (seenIds.has(key)) return null;
-  seenIds.add(key);
+  const existing = seenIds.get(key);
+  if (existing) {
+    // Placeholder dekripsi yang kemudian terbaca: perbarui isinya dan
+    // naikkan seq agar polling dashboard mengambil versi aslinya.
+    if (existing.text === PLACEHOLDER_TEXT && msg.text !== PLACEHOLDER_TEXT) {
+      existing.text = msg.text;
+      if (msg.pushName) existing.pushName = msg.pushName;
+      existing.seq = ++history.seq;
+      saveHistory();
+      return existing;
+    }
+    return null;
+  }
   msg.seq = ++history.seq;
   history.messages.push(msg);
+  seenIds.set(key, msg);
   if (history.messages.length > MAX_HISTORY) {
-    history.messages.splice(0, history.messages.length - MAX_HISTORY);
+    const dropped = history.messages.splice(0, history.messages.length - MAX_HISTORY);
+    dropped.forEach(m => seenIds.delete(m.accountId + ":" + m.id));
   }
   saveHistory();
   return msg;
 }
 loadHistory();
-history.messages.forEach(m => seenIds.add(m.accountId + ":" + m.id));
+history.messages.forEach(m => seenIds.set(m.accountId + ":" + m.id, m));
 
 // ---------- Baileys ----------
 let baileys = null;
@@ -153,25 +192,158 @@ const silentLogger = {
   child() { return silentLogger; }
 };
 
+// Bongkar bungkus pesan WhatsApp (disappearing, view-once, dokumen
+// ber-caption, pesan dari perangkat sendiri, edit pesan, dsb.) sampai
+// ke isi sebenarnya. Tanpa ini banyak pesan umum terbaca kosong lalu
+// dibuang diam-diam dan tidak pernah tampil di Inbox.
+function unwrapMessage(message) {
+  let m = message;
+  for (let depth = 0; m && depth < 6; depth++) {
+    const inner =
+      m.ephemeralMessage?.message ||
+      m.viewOnceMessage?.message ||
+      m.viewOnceMessageV2?.message ||
+      m.viewOnceMessageV2Extension?.message ||
+      m.documentWithCaptionMessage?.message ||
+      m.deviceSentMessage?.message ||
+      m.protocolMessage?.editedMessage ||
+      m.editedMessage?.message ||
+      null;
+    if (!inner) break;
+    m = inner;
+  }
+  return m || {};
+}
+
 function extractText(message) {
   if (!message) return "";
-  const m = message.ephemeralMessage?.message || message.viewOnceMessage?.message ||
-    message.viewOnceMessageV2?.message || message;
+  const m = unwrapMessage(message);
   return (
     m.conversation ||
     m.extendedTextMessage?.text ||
     m.imageMessage?.caption ||
     m.videoMessage?.caption ||
     m.documentMessage?.caption ||
+    m.buttonsResponseMessage?.selectedDisplayText ||
+    m.templateButtonReplyMessage?.selectedDisplayText ||
+    m.listResponseMessage?.title ||
+    m.listResponseMessage?.singleSelectReply?.selectedRowId ||
+    m.interactiveResponseMessage?.body?.text ||
+    (m.pollCreationMessage?.name ? "[Polling] " + m.pollCreationMessage.name : "") ||
+    (m.reactionMessage?.text ? "[Reaksi] " + m.reactionMessage.text : "") ||
     (m.imageMessage ? "[Foto]" : "") ||
     (m.videoMessage ? "[Video]" : "") ||
     (m.audioMessage ? "[Pesan suara]" : "") ||
+    (m.ptvMessage ? "[Video]" : "") ||
     (m.documentMessage ? "[Dokumen]" : "") ||
     (m.stickerMessage ? "[Stiker]" : "") ||
-    (m.locationMessage ? "[Lokasi]" : "") ||
-    (m.contactMessage ? "[Kontak]" : "") ||
+    (m.locationMessage || m.liveLocationMessage ? "[Lokasi]" : "") ||
+    (m.contactMessage || m.contactsArrayMessage ? "[Kontak]" : "") ||
     ""
   );
+}
+
+// JID kanonis percakapan personal. WhatsApp kini sering memakai
+// alamat @lid; nomor teleponnya ada di remoteJidAlt / pemetaan LID.
+// Menyimpan @lid mentah membuat nama tampil sebagai nomor acak dan
+// balasan bisa salah alamat, jadi utamakan JID nomor telepon.
+function canonicalJid(acc, key) {
+  if (!key) return null;
+  let jid = key.remoteJid || null;
+  const alt = key.remoteJidAlt || null;
+  if (jid && jid.endsWith("@lid")) {
+    if (alt && alt.endsWith("@s.whatsapp.net")) {
+      if (acc) acc.lidToPn[jid] = alt;
+      jid = alt;
+    } else if (acc && acc.lidToPn[jid]) {
+      jid = acc.lidToPn[jid];
+    }
+  }
+  if (jid && jid.endsWith("@c.us")) {
+    jid = jid.slice(0, -"@c.us".length) + "@s.whatsapp.net";
+  }
+  return jid;
+}
+function isPersonalJid(jid) {
+  return !!jid && (jid.endsWith("@s.whatsapp.net") || jid.endsWith("@lid"));
+}
+function timestampMs(value) {
+  // Baileys memberi Long, angka, atau string tergantung jalur event.
+  let sec = 0;
+  if (value && typeof value.toNumber === "function") sec = value.toNumber();
+  else sec = Number(value) || 0;
+  if (!sec) return Date.now();
+  return sec > 1e12 ? sec : sec * 1000;
+}
+
+// Satu pintu masuk semua pesan WhatsApp (live, offline, history sync).
+// Mengembalikan pesan tersimpan atau null bila dilewati; alasan lewati
+// dihitung di statistik akun dan ditulis ke log diagnostik.
+function handleWaMessage(accountId, msg, source) {
+  const acc = state[accountId];
+  if (!acc || !msg || !msg.key) return null;
+  acc.stats.lastEventAt = Date.now();
+  const jid = canonicalJid(acc, msg.key);
+  if (!jid || jid === "status@broadcast") {
+    acc.stats.skipped++;
+    return null;
+  }
+  // Personal satu lawan satu saja: abaikan grup dan saluran.
+  if (!isPersonalJid(jid)) {
+    acc.stats.skipped++;
+    logDiag("skip-nonpersonal", { account: accountId, source, jid: maskJid(jid) });
+    return null;
+  }
+  let text = extractText(msg.message);
+  if (!text) {
+    // Dekripsi gagal / format masa depan: tetap tampilkan placeholder
+    // agar percakapannya terlihat, bukan hilang tanpa jejak.
+    const stub = msg.messageStubType;
+    if (stub === 2 || stub === 3) text = PLACEHOLDER_TEXT;
+    else {
+      acc.stats.skipped++;
+      logDiag("skip-empty", {
+        account: accountId, source, jid: maskJid(jid),
+        keys: msg.message ? Object.keys(msg.message).slice(0, 6) : []
+      });
+      return null;
+    }
+  }
+  const ts = timestampMs(msg.messageTimestamp);
+  const pushName = msg.pushName || acc.contactNames[jid] || null;
+  const recorded = recordMessage({
+    id: String(msg.key.id || (accountId + "-" + ts + "-" + Math.random().toString(36).slice(2))),
+    accountId,
+    accountName: acc.name,
+    jid,
+    fromMe: !!msg.key.fromMe,
+    text,
+    timestamp: ts,
+    pushName: msg.key.fromMe ? null : pushName
+  });
+  if (recorded) {
+    if (source === "history") acc.stats.imported++;
+    else acc.stats.received++;
+    acc.stats.lastMessageAt = Date.now();
+    logDiag("message", {
+      account: accountId, source, jid: maskJid(jid),
+      fromMe: !!msg.key.fromMe, seq: recorded.seq
+    });
+  }
+  return recorded;
+}
+
+// Nama kontak dari history sync / event kontak, agar pengirim yang
+// belum pernah chat live tetap tampil dengan nama, bukan nomor.
+function rememberContacts(acc, contacts) {
+  (contacts || []).forEach(c => {
+    if (!c || !c.id) return;
+    let jid = c.id;
+    if (jid.endsWith("@c.us")) jid = jid.slice(0, -5) + "@s.whatsapp.net";
+    if (c.lid && jid.endsWith("@s.whatsapp.net")) acc.lidToPn[c.lid] = jid;
+    const name = c.name || c.notify || c.verifiedName;
+    if (name) acc.contactNames[jid] = name;
+  });
 }
 
 function authDir(accountId) {
@@ -210,7 +382,14 @@ async function connectAccount(accountId) {
     logger: silentLogger,
     browser: baileys.Browsers.windows("ChatgenZ"),
     markOnlineOnConnect: false,
+    // Riwayat awal (bootstrap/recent) tetap diminta agar percakapan
+    // yang sudah ada sebelum pairing tampil di Inbox; sinkronisasi
+    // PENUH yang sangat besar tetap dilewati.
     syncFullHistory: false,
+    shouldSyncHistoryMessage: ({ syncType }) => {
+      const full = baileys.proto?.HistorySync?.HistorySyncType?.FULL;
+      return full === undefined || syncType !== full;
+    },
     generateHighQualityLinkPreview: false
   });
   acc.sock = sock;
@@ -234,6 +413,7 @@ async function connectAccount(accountId) {
       acc.reconnectDelay = 3000;
       const meId = sock.user && sock.user.id ? String(sock.user.id) : "";
       acc.phone = meId ? "+" + meId.split(":")[0].split("@")[0] : null;
+      logDiag("connected", { account: accountId, phone: maskJid(meId) });
     }
     if (connection === "close") {
       const code = lastDisconnect && lastDisconnect.error &&
@@ -268,27 +448,52 @@ async function connectAccount(accountId) {
   });
 
   sock.ev.on("messages.upsert", ({ messages, type }) => {
-    if (type !== "notify" && type !== "append") return;
+    // notify = live, append = offline/dari HP sendiri. Keduanya masuk.
     for (const msg of messages || []) {
       try {
-        const jid = msg.key && msg.key.remoteJid;
-        if (!jid || jid === "status@broadcast") continue;
-        // Personal satu lawan satu saja: abaikan grup dan saluran.
-        if (!jid.endsWith("@s.whatsapp.net") && !jid.endsWith("@lid")) continue;
-        const text = extractText(msg.message);
-        if (!text) continue;
-        const ts = Number(msg.messageTimestamp) || Math.floor(Date.now() / 1000);
-        recordMessage({
-          id: String(msg.key.id || (accountId + "-" + ts + "-" + Math.random().toString(36).slice(2))),
-          accountId,
-          accountName: acc.name,
-          jid,
-          fromMe: !!(msg.key && msg.key.fromMe),
-          text,
-          timestamp: ts * 1000,
-          pushName: msg.pushName || null
-        });
-      } catch (e) { /* satu pesan rusak tidak boleh menjatuhkan bridge */ }
+        handleWaMessage(accountId, msg, type || "notify");
+      } catch (e) {
+        acc.stats.skipped++;
+        logDiag("message-error", { account: accountId, error: String(e && e.message || e) });
+      }
+    }
+  });
+
+  // Percakapan yang sudah ada sebelum pairing / saat bridge mati
+  // tiba lewat history sync, BUKAN messages.upsert. Tanpa handler ini
+  // Inbox tetap kosong meski akun terhubung dan chat sudah dibalas.
+  sock.ev.on("messaging-history.set", ({ messages, contacts, lidPnMappings, syncType }) => {
+    try {
+      (lidPnMappings || []).forEach(m => {
+        if (m && m.lid && m.pn) {
+          acc.lidToPn[m.lid] = m.pn.endsWith("@s.whatsapp.net")
+            ? m.pn : m.pn + "@s.whatsapp.net";
+        }
+      });
+      rememberContacts(acc, contacts);
+      const sorted = (messages || []).slice().sort(
+        (a, b) => timestampMs(b.messageTimestamp) - timestampMs(a.messageTimestamp)
+      );
+      let imported = 0;
+      for (const msg of sorted.slice(0, MAX_HISTORY_IMPORT)) {
+        try {
+          if (handleWaMessage(accountId, msg, "history")) imported++;
+        } catch (e) { acc.stats.skipped++; }
+      }
+      logDiag("history-sync", {
+        account: accountId, syncType, offered: (messages || []).length, imported
+      });
+    } catch (e) {
+      logDiag("history-error", { account: accountId, error: String(e && e.message || e) });
+    }
+  });
+
+  sock.ev.on("contacts.upsert", contacts => rememberContacts(acc, contacts));
+  sock.ev.on("contacts.update", contacts => rememberContacts(acc, contacts));
+  sock.ev.on("lid-mapping.update", mapping => {
+    if (mapping && mapping.lid && mapping.pn) {
+      acc.lidToPn[mapping.lid] = mapping.pn.endsWith("@s.whatsapp.net")
+        ? mapping.pn : mapping.pn + "@s.whatsapp.net";
     }
   });
 
@@ -330,7 +535,9 @@ function publicAccount(acc) {
     phone: acc.phone,
     qrDataUrl: acc.status === "menunggu-qr" ? acc.qrDataUrl : null,
     lastError: acc.lastError,
-    hasSession: hasSavedSession(acc.id)
+    hasSession: hasSavedSession(acc.id),
+    stats: acc.stats,
+    storedMessages: history.messages.filter(m => m.accountId === acc.id).length
   };
 }
 
@@ -363,7 +570,11 @@ const server = http.createServer(async (req, res) => {
   const parts = url.pathname.split("/").filter(Boolean);
   try {
     if (req.method === "GET" && url.pathname === "/ping") {
-      return sendJson(res, 200, { ok: true, app: "ChatgenZ WA bridge", depsReady: !!baileys });
+      return sendJson(res, 200, {
+        ok: true, app: "ChatgenZ WA bridge", depsReady: !!baileys,
+        version: BRIDGE_VERSION, seq: history.seq,
+        storedMessages: history.messages.length
+      });
     }
     if (req.method === "GET" && url.pathname === "/accounts") {
       return sendJson(res, 200, {
@@ -451,10 +662,12 @@ const server = http.createServer(async (req, res) => {
       if (!acc || !body.jid || !text) {
         return sendJson(res, 400, { ok: false, error: "accountId, jid, dan text wajib diisi" });
       }
+      // Samakan alamat @lid lama dengan JID nomor telepon tersimpan.
+      const jid = canonicalJid(acc, { remoteJid: body.jid }) || body.jid;
       // Hanya membalas percakapan yang sudah masuk — tidak ada kirim
       // ke nomor baru, tidak ada broadcast/massal.
       const known = history.messages.some(
-        m => m.accountId === acc.id && m.jid === body.jid && !m.fromMe
+        m => m.accountId === acc.id && (m.jid === jid || m.jid === body.jid) && !m.fromMe
       );
       if (!known) {
         return sendJson(res, 403, {
@@ -468,12 +681,12 @@ const server = http.createServer(async (req, res) => {
           error: "Akun " + acc.name + " belum terhubung. Buka panel Akun WhatsApp dan scan QR dulu."
         });
       }
-      const sent = await acc.sock.sendMessage(body.jid, { text });
+      const sent = await acc.sock.sendMessage(jid, { text });
       const recorded = recordMessage({
         id: String((sent && sent.key && sent.key.id) || ("local-" + Date.now())),
         accountId: acc.id,
         accountName: acc.name,
-        jid: body.jid,
+        jid,
         fromMe: true,
         text,
         timestamp: Date.now(),
@@ -487,15 +700,25 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, HOST, () => {
-  console.log("ChatgenZ WA bridge di http://" + HOST + ":" + PORT);
-  // Akun yang sesinya sudah tersimpan langsung disambungkan lagi.
-  ACCOUNTS.forEach(a => {
-    if (hasSavedSession(a.id)) {
-      connectAccount(a.id).catch(e => {
-        state[a.id].status = "terputus";
-        state[a.id].lastError = String(e && e.message || e);
-      });
-    }
+if (require.main === module) {
+  server.listen(PORT, HOST, () => {
+    console.log("ChatgenZ WA bridge di http://" + HOST + ":" + PORT);
+    logDiag("bridge-start", { version: BRIDGE_VERSION, stored: history.messages.length });
+    // Akun yang sesinya sudah tersimpan langsung disambungkan lagi.
+    ACCOUNTS.forEach(a => {
+      if (hasSavedSession(a.id)) {
+        connectAccount(a.id).catch(e => {
+          state[a.id].status = "terputus";
+          state[a.id].lastError = String(e && e.message || e);
+        });
+      }
+    });
   });
-});
+}
+
+// Untuk uji simulasi event pesan masuk tanpa WhatsApp asli.
+module.exports = {
+  extractText, unwrapMessage, canonicalJid, isPersonalJid, timestampMs,
+  handleWaMessage, rememberContacts, recordMessage, publicAccount,
+  state, history, server, PLACEHOLDER_TEXT, BRIDGE_VERSION
+};
