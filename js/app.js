@@ -386,8 +386,17 @@
   }
 
   function initials(name) {
-    return name.replace(/[^\p{L}\s]/gu, "").trim().split(/\s+/)
-      .slice(0, 2).map(w => w[0].toUpperCase()).join("") || "?";
+    // Nama kontak WhatsApp bisa hanya nomor telepon (tanpa huruf).
+    // Dulu itu membuat render daftar chat berhenti di tengah: hitungan
+    // percakapan tampil, tetapi daftarnya kosong sama sekali.
+    const text = String(name || "");
+    const words = text.replace(/[^\p{L}\s]/gu, "").trim().split(/\s+/)
+      .filter(Boolean);
+    if (words.length) {
+      return words.slice(0, 2).map(w => w[0].toUpperCase()).join("");
+    }
+    const digit = text.replace(/\D/g, "");
+    return digit ? digit.slice(-2) : "?";
   }
 
   function nowTime() {
