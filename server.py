@@ -34,6 +34,8 @@ import secrets
 import shutil
 import signal
 import socket
+import struct
+import zlib
 import subprocess
 import sys
 import tempfile
@@ -164,10 +166,46 @@ def access_addresses():
         return "tailscale" if ipaddress.ip_address(ip) in ipaddress.ip_network("100.64.0.0/10") else "lan"
 
     entries = [{"kind": "localhost", "url": "http://localhost:%d" % PORT}]
+    # Tailscale Serve (HTTPS) bila sudah diaktifkan di PC ini: alamat
+    # https://<nama>.ts.net yang ter-proxy ke port ini. HTTPS inilah
+    # yang membuat Chrome Android mau memasang PWA secara penuh
+    # (alamat HTTP LAN hanya bisa jalan pintas layar utama).
+    https_url = tailscale_serve_url()
+    if https_url:
+        entries.append({"kind": "tailscale-https", "url": https_url})
     # Tailscale dulu: itu jalan masuk dari data seluler.
     for ip in sorted(found, key=lambda x: 0 if kind(x) == "tailscale" else 1):
         entries.append({"kind": kind(ip), "ip": ip, "url": "http://%s:%d" % (ip, PORT)})
     return entries
+
+
+def tailscale_serve_url():
+    """URL HTTPS Tailscale Serve yang mem-proxy port ini, atau None.
+
+    Hanya membaca status; tidak mengubah konfigurasi Tailscale dan
+    tidak membuka apa pun ke publik (Serve hanya di tailnet sendiri).
+    """
+    tailscale = shutil.which("tailscale")
+    if not tailscale:
+        return None
+    try:
+        status = subprocess.run(
+            [tailscale, "serve", "status"], stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, timeout=3,
+            **hidden_kwargs(),
+        ).stdout or ""
+        if ":%d" % PORT not in status:
+            return None
+        out = subprocess.run(
+            [tailscale, "status", "--json"], stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, timeout=3,
+            **hidden_kwargs(),
+        ).stdout
+        dns = (json.loads(out).get("Self") or {}).get("DNSName") or ""
+        dns = dns.rstrip(".")
+        return "https://" + dns if dns else None
+    except Exception:
+        return None
 
 
 _qr_cache = {}
@@ -199,6 +237,87 @@ def qr_svg(text):
         _qr_cache[text] = svg
     return svg
 
+
+
+# ---------- Ikon PWA (PNG dibuat server, tanpa file biner di repo) ----------
+
+def _png_bytes(width, height, rows):
+    """rows: list of bytes RGBA per baris -> PNG valid (pure python)."""
+    def chunk(tag, data):
+        return (struct.pack(">I", len(data)) + tag + data
+                + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
+    raw = b"".join(b"\x00" + row for row in rows)
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9))
+            + chunk(b"IEND", b""))
+
+
+def _inside_rounded(x, y, x0, y0, x1, y1, r):
+    if x < x0 or x >= x1 or y < y0 or y >= y1:
+        return False
+    cx = min(max(x, x0 + r), x1 - r - 1)
+    cy = min(max(y, y0 + r), y1 - r - 1)
+    return (x - cx) ** 2 + (y - cy) ** 2 <= r * r or (x0 + r <= x < x1 - r) or (y0 + r <= y < y1 - r)
+
+
+_icon_cache = {}
+
+
+def pwa_icon(size, maskable=False):
+    """Ikon ChatgenZ: gelembung chat putih di latar hijau WhatsApp.
+
+    Dibuat server agar repo tetap teks (push tanpa biner) dan ikon selalu
+    tersedia di alamat LAN/Tailscale mana pun. Maskable: latar penuh,
+    gelembung di zona aman tengah.
+    """
+    key = (size, maskable)
+    if key in _icon_cache:
+        return _icon_cache[key]
+    s = size
+    bg = (0, 128, 105, 255)        # hijau khas WhatsApp
+    bubble = (255, 255, 255, 255)
+    dot = (0, 128, 105, 255)
+    clear = (0, 0, 0, 0)
+    pad = 0 if maskable else int(s * 0.02)
+    corner = 0 if maskable else int(s * 0.22)
+    # Gelembung chat: kotak membulat + ekor segitiga kiri bawah.
+    inset = int(s * (0.24 if maskable else 0.17))
+    bx0, by0 = inset, int(s * (0.26 if maskable else 0.20))
+    bx1, by1 = s - inset, int(s * (0.66 if maskable else 0.68))
+    br = int(s * 0.10)
+    tail_x, tail_y = bx0 + int(s * 0.06), by1 + int(s * 0.13)
+    dots_y = (by0 + by1) // 2
+    dot_r = max(2, int(s * 0.045))
+    dot_xs = [int(s * f) for f in (0.36, 0.50, 0.64)]
+    rows = []
+    for y in range(s):
+        row = bytearray()
+        for x in range(s):
+            px = clear
+            if _inside_rounded(x, y, pad, pad, s - pad, s - pad, corner):
+                px = bg
+            in_bubble = _inside_rounded(x, y, bx0, by0, bx1, by1, br)
+            in_tail = (bx0 <= x <= tail_x + int(s * 0.16) and by1 - 2 <= y <= tail_y
+                       and (x - bx0) + (tail_y - y) * 1.4 >= int(s * 0.10))
+            if in_bubble or in_tail:
+                px = bubble
+            for dx in dot_xs:
+                if (x - dx) ** 2 + (y - dots_y) ** 2 <= dot_r * dot_r:
+                    px = dot
+            row += bytes(px)
+        rows.append(bytes(row))
+    png = _png_bytes(s, s, rows)
+    _icon_cache[key] = png
+    return png
+
+
+PWA_ICONS = {
+    "/icons/icon-192.png": (192, False),
+    "/icons/icon-512.png": (512, False),
+    "/icons/icon-maskable-512.png": (512, True),
+    "/icons/apple-touch-icon.png": (180, True),
+}
 
 LOGIN_PAGE = """<!DOCTYPE html>
 <html lang="id"><head><meta charset="UTF-8">
@@ -554,6 +673,11 @@ def apply_update(old_pid):
 
 class Handler(SimpleHTTPRequestHandler):
     server_version = "ChatgenZ"
+    extensions_map = {
+        **SimpleHTTPRequestHandler.extensions_map,
+        ".webmanifest": "application/manifest+json",
+        ".js": "text/javascript",
+    }
 
     def log_message(self, *args):  # diam, server tersembunyi
         pass
@@ -603,7 +727,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.headers.get(header) == "1"
             and self._authorized()
             and bool(host)
-            and (not origin or origin == "http://" + host)
+            and (not origin or origin in ("http://" + host, "https://" + host))
         )
 
     def _send_login(self):
@@ -740,14 +864,31 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        # Ikon PWA: PNG dibuat server. Publik tanpa PIN (tidak ada data
+        # di dalamnya) agar Chrome Android bisa membacanya untuk pasang
+        # aplikasi; manifest & service worker juga publik, isinya hanya
+        # nama/ikon/cangkang aplikasi, bukan data WhatsApp atau PIN.
+        if path in PWA_ICONS or path == "/favicon.ico":
+            size, maskable = PWA_ICONS.get(path, (192, False))
+            body = pwa_icon(size, maskable)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "public, max-age=86400")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         # File statis: wajib PIN dari perangkat lain, dan hanya file
         # aplikasi. Folder data/ (sesi WhatsApp), wa/, node_modules/,
         # server.py, run.bat tidak pernah disajikan ke jaringan.
+        decoded = urllib.parse.unquote(path)
+        if decoded in ("/manifest.webmanifest", "/sw.js"):
+            super().do_GET()
+            return
         if not self._authorized():
             self._send_login()
             return
-        decoded = urllib.parse.unquote(path)
-        if decoded in ("/", "/index.html", "/favicon.ico") \
+        if decoded in ("/", "/index.html") \
                 or decoded.startswith(("/css/", "/js/")):
             super().do_GET()
             return

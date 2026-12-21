@@ -613,6 +613,11 @@ body { background: linear-gradient(135deg, #0b2536 0, #0e3a4d 220px, #dfe7ee 220
 .phone-access-qr { width: 240px; height: 240px; max-width: 80vw; background: #fff; }
 .phone-access-url { font-weight: 800; font-size: 15px; word-break: break-all; }
 .phone-access-guide { font-size: 13.5px; line-height: 1.6; }
+.phone-access-install {
+  width: 100%; margin-top: 12px; padding: 13px; border: 0; border-radius: 10px;
+  background: #25d366; color: #07301b; font-size: 15px; font-weight: 800; cursor: pointer;
+}
+.phone-access-guide code { background: rgba(134,150,160,.18); padding: 1px 6px; border-radius: 5px; }
 .phone-access-guide ol { margin: 6px 0; padding-left: 20px; }
 @media (max-width: 900px) {
   .phone-access-btn { width: auto; margin-top: 0; white-space: nowrap; }

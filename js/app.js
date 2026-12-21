@@ -1298,7 +1298,8 @@
   // bandingkan juga file backend, bukan hanya tampilan, supaya
   // perbaikan server/bridge tetap terdeteksi sebagai update.
   const UPDATE_FILES = ["index.html", "css/style.css", "js/data.js", "js/app.js",
-    "server.py", "wa/bridge.js", "run.bat", "stop.bat", "package.json"];
+    "server.py", "wa/bridge.js", "run.bat", "stop.bat", "package.json",
+    "manifest.webmanifest", "sw.js"];
   // Cek otomatis tiap 15 detik tanpa klik, dan langsung saat tab
   // kembali terlihat/fokus. Sumber utama: endpoint server lokal yang
   // membandingkan commit Git lokal vs main di GitHub (semua file
@@ -2386,6 +2387,21 @@
   }
   if (waAccountsBtn) waAccountsBtn.addEventListener("click", showWaAccounts);
 
+  // ---------- PWA: pasang di Android seperti aplikasi terpisah ----------
+  // Service worker hanya jalan di konteks aman (HTTPS Tailscale Serve
+  // atau localhost); di alamat HTTP LAN Chrome menolaknya dan yang bisa
+  // hanya jalan pintas layar utama — itu batas Chrome, bukan error.
+  let deferredInstallPrompt = null;
+  window.addEventListener("beforeinstallprompt", e => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+  });
+  if ("serviceWorker" in navigator && window.isSecureContext) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("sw.js").catch(() => { /* abaikan */ });
+    });
+  }
+
   // ---------- Buka di HP Android (LAN/Tailscale + QR + PIN) ----------
   function showPhoneAccess() {
     openModal("Buka di HP Android");
@@ -2406,6 +2422,7 @@
         ". Setelah itu HP tetap masuk 30 hari.";
       wrap.appendChild(intro);
       const labels = {
+        "tailscale-https": "🔒 Tailscale HTTPS — bisa dipasang jadi aplikasi",
         tailscale: "🌐 Tailscale — dari mana saja pakai data seluler",
         lan: "🏠 WiFi yang sama dengan PC",
         localhost: "💻 PC ini saja"
@@ -2440,6 +2457,24 @@
       const guide = document.createElement("div");
       guide.className = "phone-access-guide";
       guide.innerHTML =
+        "<strong>Pasang jadi aplikasi di Android (seperti WhatsApp Web " +
+        "ditambah ke layar utama):</strong>" +
+        "<ol><li>Buka dashboard ini di <strong>Chrome Android</strong> " +
+        "(scan QR di atas), masukkan PIN.</li>" +
+        "<li>Tekan menu <strong>titik tiga ⋮</strong> di Chrome.</li>" +
+        "<li>Pilih <strong>Pasang aplikasi</strong> atau " +
+        "<strong>Tambahkan ke layar utama</strong>.</li>" +
+        "<li>Ikon ChatgenZ berdiri sendiri di layar utama dan membuka " +
+        "dashboard layar penuh seperti aplikasi biasa.</li></ol>" +
+        "<p><strong>Jujur soal batasnya:</strong> alamat WiFi/Tailscale " +
+        "biasa (http://…) dibatasi Chrome, jadi yang bisa hanya jalan " +
+        "pintas layar utama. Pemasangan penuh sebagai aplikasi butuh " +
+        "alamat HTTPS. Jalan amannya <strong>Tailscale Serve</strong> " +
+        "(hanya di jaringan Tailscale-mu sendiri, tidak terbuka ke " +
+        "publik): di PC jalankan sekali " +
+        "<code>tailscale serve --bg 1878</code>, lalu QR " +
+        "🔒 Tailscale HTTPS akan muncul di panel ini — scan itu dari HP " +
+        "dan menu Pasang aplikasi akan tersedia.</p>" +
         "<strong>Cara pakai data seluler (Tailscale, gratis):</strong>" +
         "<ol><li>Pasang Tailscale di PC ini dan di HP Android.</li>" +
         "<li>Login keduanya dengan akun yang sama, nyalakan Tailscale.</li>" +
@@ -2448,6 +2483,17 @@
         "PC harus tetap menyala. Jangan forward port 1878 ke internet; " +
         "PIN jangan dibagikan ke orang lain.</p>";
       wrap.appendChild(guide);
+      if (deferredInstallPrompt) {
+        const installBtn = document.createElement("button");
+        installBtn.type = "button";
+        installBtn.className = "phone-access-install";
+        installBtn.textContent = "⬇️ Pasang aplikasi ChatgenZ";
+        installBtn.addEventListener("click", () => {
+          deferredInstallPrompt.prompt();
+          deferredInstallPrompt.userChoice.then(() => { deferredInstallPrompt = null; });
+        });
+        wrap.appendChild(installBtn);
+      }
     }).catch(err => { wrap.textContent = err.message; });
   }
   if (phoneAccessBtn) phoneAccessBtn.addEventListener("click", showPhoneAccess);

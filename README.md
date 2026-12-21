@@ -69,6 +69,12 @@ Server mendengarkan port 1878 di jaringan lokal dan Tailscale, jadi dashboard bi
 
 Tampilan Android responsif: daftar chat dan ruang chat bergantian dengan tombol kembali, filter akun dan panel Akun WhatsApp tetap terjangkau dari strip atas.
 
+### Pasang jadi aplikasi di Android (PWA, satu aplikasi web)
+
+Dashboard ini adalah **PWA**: di Chrome Android tekan menu **titik tiga ⋮ → Pasang aplikasi / Tambahkan ke layar utama**, lalu ikon ChatgenZ berdiri sendiri di layar utama dan membuka dashboard layar penuh seperti aplikasi biasa (seperti WhatsApp Web ditambah ke layar utama). Isinya tetap dashboard yang sama dari PC ini — PC harus menyala, PIN dan sesi WhatsApp tidak berubah. Service worker hanya meng-cache cangkang aplikasi (halaman/CSS/JS/ikon) dengan strategi network-first; data WhatsApp, PIN, dan endpoint `/__chatgenz/` tidak pernah di-cache, jadi update dari tombol Update tidak tertahan cache lama.
+
+Batas jujurnya: Chrome hanya mengizinkan pemasangan penuh dari alamat **HTTPS** (atau localhost). Alamat WiFi/Tailscale biasa `http://…:1878` hanya bisa jalan pintas layar utama. Jalan aman untuk HTTPS tanpa membuka ke publik adalah **Tailscale Serve** (hanya di tailnet sendiri): jalankan sekali di PC `tailscale serve --bg 1878`, sesudah itu panel 📱 Buka di HP (QR) menampilkan QR **🔒 Tailscale HTTPS** (`https://<nama-pc>.ts.net`); scan dari HP, masukkan PIN, lalu menu Pasang aplikasi tersedia. Ikon PNG 192/512/maskable dibuat server saat diminta (`/icons/…`), jadi repo tetap tanpa file biner.
+
 Untuk menghentikan server dan jembatan WhatsApp tersembunyi itu, jalankan **`stop.bat`** — hanya proses di port 1878 dan 1879 yang ditutup, sesi login tidak dihapus.
 
 Update juga bisa dari dalam aplikasi: tombol "🔄 Cek update" mengecek GitHub tiap 15 detik (perbandingan commit, semua file) dan berubah kuning "⬆️ Update sekarang" bila ada versi baru. Klik tombol itu kapan saja — saat abu-abu ia mengecek saat itu juga lalu langsung update bila ada versi baru, saat kuning ia langsung update. Server menutup dirinya, menarik update dari GitHub, menyala lagi tersembunyi, dan halaman memuat ulang otomatis.
@@ -87,6 +93,8 @@ Untuk hosting, repo ini bisa langsung diterbitkan lewat GitHub Pages (Settings �
 
 ```
 index.html      # kerangka halaman
+manifest.webmanifest # PWA: nama/ikon/display standalone
+sw.js           # service worker: cache cangkang saja, data tidak di-cache
 css/style.css   # seluruh tampilan
 js/data.js      # data contoh pelanggan omnichannel
 js/app.js       # logika interaksi chat
