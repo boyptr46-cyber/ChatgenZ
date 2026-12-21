@@ -17,6 +17,11 @@
   const attachBtn = document.getElementById("attachBtn");
   const editBanner = document.getElementById("editBanner");
   const cancelEditBtn = document.getElementById("cancelEditBtn");
+  const sidebarMenuBtn = document.getElementById("sidebarMenuBtn");
+  const chatMenuBtn = document.getElementById("chatMenuBtn");
+
+  // Salinan data awal untuk "Reset data contoh".
+  const INITIAL_CONTACTS = JSON.parse(JSON.stringify(CONTACTS));
 
   let activeId = null;
   let editingMsg = null;
@@ -36,15 +41,23 @@
     return contact.messages[contact.messages.length - 1];
   }
 
+  function previewText(msg) {
+    if (!msg) return "";
+    if (msg.deleted) return "🚫 Pesan ini telah dihapus";
+    return (msg.from === "me" ? "✓✓ " : "") + msg.text;
+  }
+
   function renderChatList(filter) {
     const q = (filter || "").trim().toLowerCase();
     chatList.innerHTML = "";
     const visible = CONTACTS.filter(c =>
       !q || c.name.toLowerCase().includes(q) ||
-      lastMessage(c).text.toLowerCase().includes(q));
+      previewText(lastMessage(c)).toLowerCase().includes(q));
 
     if (!visible.length) {
-      chatList.innerHTML = '<div class="empty-list">Tidak ada chat yang cocok.</div>';
+      chatList.innerHTML = CONTACTS.length
+        ? '<div class="empty-list">Tidak ada chat yang cocok.</div>'
+        : '<div class="empty-list">Semua percakapan terhapus.<br>Buka menu ⋮ lalu pilih "Reset data contoh" untuk memunculkannya lagi.</div>';
       return;
     }
 
@@ -76,8 +89,8 @@
       const bottom = document.createElement("div");
       bottom.className = "chat-item-bottom";
       const preview = document.createElement("span");
-      preview.className = "chat-item-preview";
-      preview.textContent = (last.from === "me" ? "✓✓ " : "") + last.text;
+      preview.className = "chat-item-preview" + (last.deleted ? " deleted-preview" : "");
+      preview.textContent = previewText(last);
       bottom.appendChild(preview);
       if (contact.unread) {
         const badge = document.createElement("span");
@@ -86,8 +99,19 @@
         bottom.appendChild(badge);
       }
 
+      const delChatBtn = document.createElement("button");
+      delChatBtn.type = "button";
+      delChatBtn.className = "delete-chat-btn";
+      delChatBtn.textContent = "🗑️";
+      delChatBtn.title = "Hapus percakapan";
+      delChatBtn.setAttribute("aria-label", "Hapus percakapan dengan " + contact.name);
+      delChatBtn.addEventListener("click", e => {
+        e.stopPropagation();
+        deleteConversation(contact);
+      });
+
       body.append(top, bottom);
-      item.append(avatar, body);
+      item.append(avatar, body, delChatBtn);
       item.addEventListener("click", () => openChat(contact.id));
       item.addEventListener("keydown", e => {
         if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openChat(contact.id); }
@@ -143,11 +167,62 @@
     sendBtn.title = "Kirim";
   }
 
-  function bubbleEl(msg) {
+  // Hapus pesan gaya WhatsApp: isi diganti penanda "Pesan ini telah dihapus".
+  function deleteMessage(msg, contact) {
+    if (msg.deleted) return;
+    if (!window.confirm("Hapus pesan ini?")) return;
+    msg.deleted = true;
+    msg.text = "";
+    msg.edited = false;
+    if (editingMsg === msg) cancelEdit();
+    renderMessages(contact);
+    renderChatList(searchInput.value);
+  }
+
+  function clearChatArea() {
+    activeId = null;
+    cancelEdit();
+    chatAvatar.textContent = "?";
+    chatAvatar.style.background = "";
+    chatName.textContent = "Pilih chat";
+    chatStatus.textContent = "";
+    chatStatus.classList.remove("typing");
+    messagesEl.innerHTML = "";
+    const empty = document.createElement("div");
+    empty.className = "empty-chat";
+    empty.textContent = "Pilih percakapan di sebelah kiri untuk mulai chat.";
+    messagesEl.appendChild(empty);
+    app.classList.remove("chat-open");
+  }
+
+  function deleteConversation(contact) {
+    if (!window.confirm('Hapus seluruh percakapan dengan "' + contact.name + '"?')) return;
+    const idx = CONTACTS.indexOf(contact);
+    if (idx !== -1) CONTACTS.splice(idx, 1);
+    if (activeId === contact.id) clearChatArea();
+    renderChatList(searchInput.value);
+  }
+
+  function resetData() {
+    if (!window.confirm("Reset data contoh? Semua perubahan dan penghapusan akan dikembalikan seperti awal.")) return;
+    CONTACTS.length = 0;
+    JSON.parse(JSON.stringify(INITIAL_CONTACTS)).forEach(c => CONTACTS.push(c));
+    Object.keys(replyIndex).forEach(k => delete replyIndex[k]);
+    clearChatArea();
+    renderChatList(searchInput.value);
+    if (window.innerWidth > 900 && CONTACTS.length) openChat(CONTACTS[0].id);
+  }
+
+  function bubbleEl(msg, contact) {
     const bubble = document.createElement("div");
-    bubble.className = "bubble " + (msg.from === "me" ? "out" : "in");
+    bubble.className = "bubble " + (msg.from === "me" ? "out" : "in") + (msg.deleted ? " deleted" : "");
     const text = document.createElement("span");
-    text.appendChild(linkifiedText(msg.text));
+    if (msg.deleted) {
+      text.className = "deleted-text";
+      text.textContent = "🚫 Pesan ini telah dihapus";
+    } else {
+      text.appendChild(linkifiedText(msg.text));
+    }
     const meta = document.createElement("span");
     meta.className = "meta";
     if (msg.edited) {
@@ -157,7 +232,7 @@
       meta.appendChild(edited);
     }
     meta.appendChild(document.createTextNode(msg.time));
-    if (msg.from === "me") {
+    if (msg.from === "me" && !msg.deleted) {
       const ticks = document.createElement("span");
       ticks.className = "ticks" + (msg.read ? " read" : "");
       ticks.textContent = "✓✓";
@@ -165,18 +240,31 @@
       meta.appendChild(ticks);
     }
     bubble.append(text, meta);
-    if (msg.from === "me") {
-      const editBtn = document.createElement("button");
-      editBtn.type = "button";
-      editBtn.className = "edit-btn";
-      editBtn.textContent = "✏️";
-      editBtn.title = "Edit pesan";
-      editBtn.setAttribute("aria-label", "Edit pesan");
-      editBtn.addEventListener("click", e => {
+    if (!msg.deleted) {
+      if (msg.from === "me") {
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "edit-btn";
+        editBtn.textContent = "✏️";
+        editBtn.title = "Edit pesan";
+        editBtn.setAttribute("aria-label", "Edit pesan");
+        editBtn.addEventListener("click", e => {
+          e.stopPropagation();
+          startEdit(msg);
+        });
+        bubble.appendChild(editBtn);
+      }
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "delete-btn";
+      delBtn.textContent = "🗑️";
+      delBtn.title = "Hapus pesan";
+      delBtn.setAttribute("aria-label", "Hapus pesan");
+      delBtn.addEventListener("click", e => {
         e.stopPropagation();
-        startEdit(msg);
+        deleteMessage(msg, contact);
       });
-      bubble.appendChild(editBtn);
+      bubble.appendChild(delBtn);
     }
     return bubble;
   }
@@ -197,7 +285,7 @@
         messagesEl.appendChild(divider);
         lastDate = msg.date;
       }
-      messagesEl.appendChild(bubbleEl(msg));
+      messagesEl.appendChild(bubbleEl(msg, contact));
     });
     scrollToBottom();
   }
@@ -214,6 +302,7 @@
     cancelEdit();
     activeId = id;
     const contact = activeContact();
+    if (!contact) { clearChatArea(); renderChatList(searchInput.value); return; }
     contact.unread = 0;
     chatAvatar.textContent = initials(contact.name);
     chatAvatar.style.background = contact.color;
@@ -253,13 +342,13 @@
     // Centang berubah jadi biru (dibaca) setelah jeda singkat.
     setTimeout(() => {
       msg.read = true;
-      if (activeId === contact.id) renderMessages(contact);
+      if (activeId === contact.id && CONTACTS.includes(contact)) renderMessages(contact);
     }, 1200);
 
     // Simulasi balasan otomatis dengan indikator mengetik.
     const typingDelay = 1400 + Math.random() * 900;
     setTimeout(() => {
-      if (activeId === contact.id) {
+      if (activeId === contact.id && CONTACTS.includes(contact)) {
         chatStatus.textContent = "mengetik…";
         chatStatus.classList.add("typing");
         const typing = document.createElement("div");
@@ -272,6 +361,7 @@
     }, typingDelay);
 
     setTimeout(() => {
+      if (!CONTACTS.includes(contact)) return; // percakapan sudah dihapus
       const replies = contact.replies;
       const idx = replyIndex[contact.id] || 0;
       replyIndex[contact.id] = idx + 1;
@@ -328,6 +418,53 @@
     }
   });
 
+  // ---------- Menu dropdown (reset & hapus percakapan) ----------
+  let openMenu = null;
+  function closeMenu() {
+    if (openMenu) { openMenu.remove(); openMenu = null; }
+  }
+  function showMenu(anchorBtn, items) {
+    const wasOpen = openMenu && openMenu.dataset.anchor === anchorBtn.id;
+    closeMenu();
+    if (wasOpen) return;
+    const menu = document.createElement("div");
+    menu.className = "dropdown-menu";
+    menu.setAttribute("role", "menu");
+    menu.dataset.anchor = anchorBtn.id;
+    items.forEach(it => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "dropdown-item" + (it.danger ? " danger" : "");
+      btn.textContent = it.label;
+      btn.addEventListener("click", () => { closeMenu(); it.action(); });
+      menu.appendChild(btn);
+    });
+    document.body.appendChild(menu);
+    const r = anchorBtn.getBoundingClientRect();
+    menu.style.top = (r.bottom + 4) + "px";
+    menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + "px";
+    openMenu = menu;
+  }
+  document.addEventListener("click", e => {
+    if (openMenu && !openMenu.contains(e.target) &&
+        e.target !== sidebarMenuBtn && e.target !== chatMenuBtn) closeMenu();
+  });
+  document.addEventListener("keydown", e => { if (e.key === "Escape") closeMenu(); });
+
+  sidebarMenuBtn.addEventListener("click", () => {
+    showMenu(sidebarMenuBtn, [
+      { label: "↺ Reset data contoh", action: resetData }
+    ]);
+  });
+  chatMenuBtn.addEventListener("click", () => {
+    const contact = activeContact();
+    if (!contact) return;
+    showMenu(chatMenuBtn, [
+      { label: "🗑️ Hapus percakapan ini", danger: true, action: () => deleteConversation(contact) },
+      { label: "↺ Reset data contoh", action: resetData }
+    ]);
+  });
+
   // ---------- Tombol Update ----------
   // Abu-abu = versi terbaru. Kuning cerah = ada commit baru di GitHub.
   const updateBtn = document.getElementById("updateBtn");
@@ -379,5 +516,5 @@
 
   // ---------- Mulai ----------
   renderChatList("");
-  if (window.innerWidth > 900) openChat(CONTACTS[0].id);
+  if (window.innerWidth > 900 && CONTACTS.length) openChat(CONTACTS[0].id);
 })();
