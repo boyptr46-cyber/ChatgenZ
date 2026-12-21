@@ -580,3 +580,19 @@ body { background: linear-gradient(135deg, #0b2536 0, #0e3a4d 220px, #dfe7ee 220
   .wa-accounts-btn { width: auto; margin-top: 0; white-space: nowrap; }
   #accountFilters { flex-direction: row; }
 }
+
+/* Diagnostik & mode manual WhatsApp */
+.version-label.has-update {
+  color: #8a6d00; background: #fff3b0; border-radius: 8px;
+  padding: 2px 6px; font-weight: 800;
+}
+.wa-diag-conversations { line-height: 1.5; word-break: break-word; }
+.wa-raw-card.chosen { outline: 2px solid #25d366; }
+.wa-raw-snippet {
+  margin: 6px 0; padding: 8px 10px; background: #f0f2f5;
+  border-radius: 8px; font-size: 13.5px; word-break: break-word;
+}
+.wa-raw-row {
+  font-size: 12.5px; color: var(--wa-muted); padding: 4px 0;
+  border-bottom: 1px solid #e9edef; word-break: break-word;
+}

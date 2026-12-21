@@ -56,7 +56,8 @@
           parsed.every(a => a && a.id && a.name)) {
         return parsed.map(a => ({ id: String(a.id), name: String(a.name),
           phone: a.phone ? String(a.phone) : null,
-          ownJids: Array.isArray(a.ownJids) ? a.ownJids.map(String) : [] }));
+          ownJids: Array.isArray(a.ownJids) ? a.ownJids.map(String) : [],
+          manualPeer: a.manualPeer || null }));
       }
     } catch (e) { /* pakai bawaan */ }
     return [
@@ -71,7 +72,8 @@
     if (!Array.isArray(accounts) || !accounts.length) return;
     const next = accounts.map(a => ({
       id: a.id, name: a.name, phone: a.phone || null,
-      ownJids: Array.isArray(a.ownJids) ? a.ownJids : []
+      ownJids: Array.isArray(a.ownJids) ? a.ownJids : [],
+      manualPeer: a.manualPeer || null
     }));
     const listChanged = JSON.stringify(next) !== JSON.stringify(WA_ACCOUNTS);
     WA_ACCOUNTS = next;
@@ -88,6 +90,26 @@
         c.status = "WhatsApp · " + def.name;
         c.tag = def.name;
         changed = true;
+      }
+      // Perbaikan identitas: alias alamat sendiri dibuang dari chat
+      // lawan bicara, dan waPeerJid yang menunjuk nomor sendiri
+      // diganti alias lawan bicara bila ada. Tanpa ini kontak lama
+      // di localStorage tetap salah alamat walau bridge sudah benar.
+      if (c.waJid && !c.waSelfChat) {
+        const own = ownWaJids(c.waAccountId);
+        if (own.size) {
+          const before = JSON.stringify(c.waAliases || []);
+          c.waAliases = (c.waAliases || []).filter(a => !own.has(normalizeWaJid(a)));
+          if (JSON.stringify(c.waAliases) !== before) changed = true;
+          if (c.waPeerJid && own.has(normalizeWaJid(c.waPeerJid))) {
+            c.waPeerJid = c.waAliases[0] || null;
+            changed = true;
+          }
+          if (c.waJid && own.has(normalizeWaJid(c.waJid)) && c.waAliases.length) {
+            c.waJid = c.waAliases.find(a => a.endsWith("@s.whatsapp.net")) || c.waAliases[0];
+            changed = true;
+          }
+        }
       }
     });
     if (changed) {
@@ -584,10 +606,22 @@
     status.className = "info-status";
     status.textContent = contact.status || "";
     infoBody.append(avatar, name, status);
+    const waIn = contact.messages.filter(m => m.from !== "me").length;
+    const waOut = contact.messages.filter(m => m.from === "me").length;
     const rows = [
       ["Saluran asal", null],
       ...(contact.waAccountName ? [["Akun WhatsApp", "📱 " + contact.waAccountName]] : []),
-      ...(contact.waJid ? [["Nomor tujuan", maskedWaDestination(contact)]] : []),
+      ...(contact.waJid ? [
+        ["Jenis chat", contact.waSelfChat ? "⚠ Chat ke diri sendiri" : "Lawan bicara"],
+        ["Nomor tujuan", maskedWaDestination(contact)],
+        ["Alamat percakapan", maskedWaJid(contact.waJid)],
+        ["Alamat lawan bicara", contact.waPeerJid ? maskedWaJid(contact.waPeerJid) : "— belum dikenal"],
+        ["Alamat akun sendiri", maskedOwnWa(contact.waAccountId)],
+        ["Pesan masuk / keluar", waIn + " / " + waOut],
+        ["Sumber pesan terakhir", contact.waLastSource || "—"],
+        ["Versi terpasang", installedVersion ? "Versi " + installedVersion +
+          (updateAvailable ? " ⚠ ada versi baru" : " ✓") : "⚠ tidak diketahui"]
+      ] : []),
       ["Label", contact.tag || "—"],
       ["Jumlah pesan", String(contact.messages.length)],
       ["User Agent", "🌐 " + uaLabel(contact)]
@@ -1294,9 +1328,15 @@
   function setVersionLabel(localShort, remoteShort) {
     if (!versionLabel) return;
     if (localShort) installedVersion = localShort;
-    if (!installedVersion) { versionLabel.textContent = ""; return; }
+    if (!installedVersion) {
+      versionLabel.textContent = "⚠ Versi terpasang tidak diketahui";
+      versionLabel.classList.add("has-update");
+      return;
+    }
+    const outdated = !!(remoteShort && remoteShort !== installedVersion);
+    versionLabel.classList.toggle("has-update", outdated);
     versionLabel.textContent = "Versi " + installedVersion +
-      (remoteShort && remoteShort !== installedVersion ? " → " + remoteShort : "");
+      (outdated ? " → " + remoteShort + " ⚠ belum terpasang" : " ✓");
     versionLabel.title = "Commit yang terpasang di PC ini" +
       (remoteShort && remoteShort !== installedVersion ? "; versi baru di GitHub: " + remoteShort : "; sudah sama dengan GitHub");
   }
@@ -1540,6 +1580,18 @@
     return "+" + user.slice(0, 2) + "•••" + user.slice(-4);
   }
 
+  function maskedWaJid(jid) {
+    const value = normalizeWaJid(jid || "");
+    const user = value.split("@")[0] || "";
+    if (!user) return "—";
+    return (value.endsWith("@lid") ? "lid " : "nomor ") +
+      "+" + user.slice(0, 2) + "•••" + user.slice(-4);
+  }
+  function maskedOwnWa(accountId) {
+    const own = [...ownWaJids(accountId)];
+    return own.length ? own.map(maskedWaJid).join(", ") : "⚠ belum dikenal";
+  }
+
   // Gabungkan pesan dari jembatan WA ke daftar chat. Tiap percakapan
   // melekat pada akun asalnya, jadi topik tiap akun tidak tercampur.
   // baselineSeq: pesan dengan seq <= baseline adalah riwayat lama
@@ -1558,6 +1610,19 @@
       try {
         if (!m || !m.accountId || !m.jid || typeof m.text !== "string") return;
         m.jid = normalizeWaJid(m.jid);
+        // Pilihan manual Noah: mode normal hanya menampilkan
+        // percakapan yang ia tandai untuk akun itu. Percakapan lain
+        // tetap ada di mode manual mentah, tidak mengotori Inbox.
+        const manualDef = WA_ACCOUNTS.find(a => a.id === m.accountId);
+        const manual = manualDef && manualDef.manualPeer;
+        if (manual) {
+          const manualAddrs = new Set([manual.remoteJid, manual.peerJid,
+            ...(manual.aliases || [])].map(normalizeWaJid).filter(Boolean));
+          const msgAddrs = [m.jid, m.peerJid, m.remoteJid, ...(m.aliases || [])]
+            .map(normalizeWaJid).filter(Boolean);
+          if (!msgAddrs.some(a => manualAddrs.has(a))) return;
+          if (!m.fromMe && manual.name) m.pushName = m.pushName || manual.name;
+        }
         // Percakapan yang sama bisa dikenal sebagai @lid di kontak lama
         // dan nomor telepon di pesan baru (atau sebaliknya): cocokkan
         // lewat semua alias yang pernah tersimpan di kontak, bukan
@@ -1570,8 +1635,15 @@
           [m.jid, m.peerJid, m.remoteJid, ...(m.aliases || [])]
             .map(normalizeWaJid)
             .filter(a => a && (m.selfChat || !ownJids.has(a))));
+        // Chat ke diri sendiri TIDAK PERNAH digabung ke kontak lawan
+        // bicara dan sebaliknya, walau aliasnya bertabrakan. Ini akar
+        // bersama: chat sendiri menyamar sebagai kontak membuat pesan
+        // dia masuk percakapan lain, chat kedua tertelan, dan balasan
+        // pergi ke nomor pribadi.
         const sameWa = c => c.waAccountId === m.accountId && c.waJid &&
-          waContactAliases(c).some(a => aliasSet.has(a));
+          !!c.waSelfChat === (m.selfChat === true) &&
+          waContactAliases(c).filter(a => m.selfChat || !ownJids.has(a))
+            .some(a => aliasSet.has(a));
         const contactJid = [...aliasSet].find(a => a.endsWith("@s.whatsapp.net")) ||
           normalizeWaJid(m.peerJid || "") || m.jid;
         const contactId = "wa:" + m.accountId + ":" + contactJid;
@@ -1584,7 +1656,8 @@
         if (!contact) {
           contact = {
             id: contactId,
-            name: (!m.fromMe && m.pushName) || waPhoneOf(m.jid),
+            name: m.selfChat ? "Chat ke diri sendiri (" + accountName + ")"
+              : (!m.fromMe && m.pushName) || waPhoneOf(m.jid),
             color: AVATAR_COLORS[Math.abs(String(m.jid).split("").reduce((a, ch) => a + ch.charCodeAt(0), 0)) % AVATAR_COLORS.length],
             status: "WhatsApp · " + accountName,
             channel: "whatsapp",
@@ -1633,7 +1706,9 @@
         // chat pertama hilang: isinya pindah ke kontak lain.
         const duplicates = CONTACTS.concat(deletedChats).filter(c =>
           c !== contact && c.waAccountId === m.accountId && c.waJid &&
-          waContactAliases(c).some(a => contact.waAliases.includes(a)));
+          !!c.waSelfChat === !!contact.waSelfChat &&
+          waContactAliases(c).filter(a => contact.waSelfChat || !ownJids.has(a))
+            .some(a => contact.waAliases.includes(a)));
         duplicates.forEach(other => {
           (other.messages || []).forEach(oldMsg => {
             if (!contact.messages.some(x => x.waId === oldMsg.waId)) {
@@ -1657,6 +1732,8 @@
           changed = true;
         });
         contact.messages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+        if (m.source) contact.waLastSource = m.source;
+        if (!m.fromMe && m.source) contact.waLastIncomingSource = m.source;
 
         const waId = m.waMessageId || m.id;
         let existing = contact.messages.find(x =>
@@ -1754,11 +1831,49 @@
     return changed;
   }
 
+  let waAccountsReady = false;
+  let waRebuildEpochs = {};
+  function purgeWaAccountContacts(accountId) {
+    for (let i = CONTACTS.length - 1; i >= 0; i--) {
+      if (CONTACTS[i].waAccountId === accountId) CONTACTS.splice(i, 1);
+    }
+    for (let i = deletedChats.length - 1; i >= 0; i--) {
+      if (deletedChats[i].waAccountId === accountId) deletedChats.splice(i, 1);
+    }
+    if (activeId && !activeContact()) clearChatArea();
+    saveData();
+    renderChatList(searchInput.value);
+  }
   function pollWaMessages() {
     if (waPollInFlight) return Promise.resolve();
+    if (!waAccountsReady) {
+      // Identitas akun sendiri harus dikenal SEBELUM pesan pertama
+      // digabung; merge yang balapan dengan /accounts membuat alias
+      // alamat sendiri mencemari kontak lawan bicara.
+      waAccountsReady = true;
+      return refreshWaAccounts().then(() => pollWaMessages());
+    }
     waPollInFlight = true;
     return waFetch("/messages?since=" + waLastSeq)
       .then(data => {
+        // Inbox akun dibangun ulang (di tab ini atau tab lain):
+        // buang kontak lokal akun itu dan ambil ulang dari nol.
+        const epochs = data.rebuildEpochs || {};
+        let rebuilt = false;
+        Object.keys(epochs).forEach(accountId => {
+          if (waRebuildEpochs[accountId] &&
+              waRebuildEpochs[accountId] !== epochs[accountId]) {
+            purgeWaAccountContacts(accountId);
+            rebuilt = true;
+          }
+          waRebuildEpochs[accountId] = epochs[accountId];
+        });
+        if (rebuilt && waLastSeq !== 0) {
+          waLastSeq = 0;
+          waBaselineSeq = null;
+          waPollInFlight = false;
+          return pollWaMessages();
+        }
         const first = waBaselineSeq === null;
         const bootChanged = !!(data.bootId && waBootId && data.bootId !== waBootId);
         if (data.bootId) waBootId = data.bootId;
@@ -1805,6 +1920,129 @@
         if (waAccountsStatus) waAccountsStatus.textContent = "· belum terhubung";
         return [];
       });
+  }
+
+  // ---------- Mode manual: tampilkan semua mentah ----------
+  // Semua percakapan/pesan yang diterima bridge per akun, tanpa
+  // penyaringan dan tanpa penggabungan. Noah melihat semuanya lalu
+  // memilih manual mana percakapan yang benar; pilihan itu persisten
+  // dan dipakai pesan masuk berikutnya serta tujuan balas.
+  function showWaRaw(acc) {
+    clearInterval(waModalTimer);
+    openModal("Semua mentah — akun " + acc.name);
+    const intro = document.createElement("div");
+    intro.className = "wa-account-phone";
+    intro.textContent = "Semua percakapan yang diterima bridge untuk akun " + acc.name +
+      ", apa adanya tanpa digabung/dibuang. Pilih percakapan yang benar; " +
+      "setelah dipilih Inbox normal hanya menampilkan percakapan itu untuk akun ini.";
+    modalBody.appendChild(intro);
+    const wrap = document.createElement("div");
+    wrap.textContent = "Memuat…";
+    modalBody.appendChild(wrap);
+    const backBtn = document.createElement("button");
+    backBtn.type = "button";
+    backBtn.className = "btn btn-ghost";
+    backBtn.textContent = "← Kembali ke Akun WhatsApp";
+    backBtn.addEventListener("click", showWaAccounts);
+    modalBody.appendChild(backBtn);
+
+    waFetch("/accounts/" + acc.id + "/raw").then(data => {
+      wrap.innerHTML = "";
+      const convs = data.conversations || [];
+      if (!convs.length) {
+        wrap.textContent = "Belum ada pesan mentah yang diterima bridge untuk akun ini. " +
+          "Minta dia kirim satu pesan baru, atau bangun ulang inbox, lalu buka mode manual ini lagi.";
+        return;
+      }
+      convs.forEach(conv => {
+        const card = document.createElement("div");
+        card.className = "wa-account-card wa-raw-card" + (conv.chosen ? " chosen" : "");
+        const title = document.createElement("div");
+        title.className = "wa-account-name";
+        title.textContent = (conv.chosen ? "✓ " : "") +
+          (conv.name || "Tanpa nama") + " — " + conv.remoteJid +
+          (conv.isOwn ? " ⚠ alamat akun sendiri" : "");
+        card.appendChild(title);
+        const meta = document.createElement("div");
+        meta.className = "wa-account-phone";
+        meta.textContent =
+          (conv.remoteJidAlt ? "alamat lain: " + conv.remoteJidAlt + " · " : "") +
+          (conv.participant ? "participant: " + conv.participant + " · " : "") +
+          "masuk " + conv.incoming + " · keluar " + conv.outgoing +
+          (conv.skipped ? " · dilewati " + conv.skipped : "") +
+          (conv.lastAt ? " · terakhir " + waTimeLabel(conv.lastAt) +
+            (conv.lastSource ? " (" + conv.lastSource + ")" : "") : "");
+        card.appendChild(meta);
+        if (conv.lastText) {
+          const snippet = document.createElement("div");
+          snippet.className = "wa-raw-snippet";
+          snippet.textContent = (conv.lastFromMe ? "Kamu: " : "Dia: ") + conv.lastText;
+          card.appendChild(snippet);
+        }
+        const chooseBtn = document.createElement("button");
+        chooseBtn.type = "button";
+        chooseBtn.className = "btn btn-primary";
+        chooseBtn.textContent = conv.chosen
+          ? "✓ Ini percakapan pilihanmu" : "✓ Pilih percakapan ini";
+        chooseBtn.disabled = !!conv.chosen;
+        chooseBtn.addEventListener("click", () => {
+          const suggested = conv.name || "";
+          const name = window.prompt(
+            "Nama kontak untuk percakapan ini:", suggested);
+          if (name === null) return;
+          if (conv.isOwn && !window.confirm(
+              "Alamat ini terdeteksi alamat akun sendiri. Memilihnya berarti " +
+              "balasan terkirim ke nomor sendiri. Tetap pilih?")) return;
+          chooseBtn.disabled = true;
+          chooseBtn.textContent = "Menyimpan pilihan…";
+          waFetch("/accounts/" + acc.id + "/manual-peer", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              remoteJid: conv.remoteJid,
+              remoteJidAlt: conv.remoteJidAlt,
+              aliases: conv.aliases,
+              name: name.trim() || suggested
+            })
+          }).then(() => refreshWaAccounts())
+            .then(() => {
+              // Mode normal bersih: buang kontak akun ini, bangun
+              // ulang hanya dari percakapan pilihan manual.
+              purgeWaAccountContacts(acc.id);
+              waLastSeq = 0;
+              waBaselineSeq = null;
+              return pollWaMessages();
+            })
+            .then(() => {
+              window.alert("Pilihan manual tersimpan untuk akun " + acc.name +
+                ". Inbox sekarang hanya menampilkan percakapan itu.");
+              closeModal();
+            })
+            .catch(err => {
+              window.alert(err.message);
+              chooseBtn.disabled = false;
+              chooseBtn.textContent = "✓ Pilih percakapan ini";
+            });
+        });
+        card.appendChild(chooseBtn);
+        wrap.appendChild(card);
+      });
+      const rawTitle = document.createElement("div");
+      rawTitle.className = "wa-account-name";
+      rawTitle.textContent = "Pesan mentah terakhir (tanpa saring)";
+      wrap.appendChild(rawTitle);
+      (data.messages || []).slice(0, 100).forEach(e => {
+        const row = document.createElement("div");
+        row.className = "wa-raw-row";
+        row.textContent =
+          (e.timestamp ? waTimeLabel(e.timestamp) + " " : "") +
+          (e.fromMe ? "keluar" : "masuk") + " · " + (e.remoteJid || "?") +
+          (e.pushName ? " · " + e.pushName : "") +
+          " · " + (e.source || "") + " · " + (e.decision || "") +
+          (e.text ? " — " + e.text : " — (tanpa teks)");
+        wrap.appendChild(row);
+      });
+    }).catch(err => { wrap.textContent = err.message; });
   }
 
   // ---------- Panel Akun WhatsApp ----------
@@ -1939,6 +2177,34 @@
               : "");
           card.appendChild(diag);
         }
+        if (acc.ownMasked && acc.ownMasked.length) {
+          const own = document.createElement("div");
+          own.className = "wa-account-phone";
+          own.textContent = "Alamat akun sendiri: " + acc.ownMasked.join(", ") +
+            (acc.bridgeVersion ? " · bridge v" + acc.bridgeVersion : "") +
+            (installedVersion ? " · Versi " + installedVersion +
+              (updateAvailable ? " ⚠ ada versi baru, klik Update" : " ✓") : "");
+          card.appendChild(own);
+        }
+        if (acc.manualPeer) {
+          const man = document.createElement("div");
+          man.className = "wa-account-phone";
+          man.textContent = "✓ Pilihan manual: " +
+            (acc.manualPeer.name || "percakapan terpilih") + " · " +
+            maskedWaJid(acc.manualPeer.peerJid) +
+            " — Inbox normal hanya menampilkan percakapan ini untuk akun " + acc.name + ".";
+          card.appendChild(man);
+        }
+        if (Array.isArray(acc.conversations) && acc.conversations.length) {
+          const conv = document.createElement("div");
+          conv.className = "wa-account-phone wa-diag-conversations";
+          conv.textContent = "Percakapan tersimpan: " + acc.conversations.map(c =>
+            (c.selfChat ? "⚠diri sendiri" : (c.name || c.peer)) +
+            " masuk " + c.incoming + "/keluar " + c.outgoing +
+            (c.lastSource ? " (" + c.lastSource + ")" : "")
+          ).join(" · ");
+          card.appendChild(conv);
+        }
         if (acc.lastError) {
           const err = document.createElement("div");
           err.className = "wa-account-error";
@@ -2004,6 +2270,54 @@
             });
             actions.appendChild(disc);
           }
+        }
+        const manualBtn = document.createElement("button");
+        manualBtn.type = "button";
+        manualBtn.className = "btn btn-primary";
+        manualBtn.textContent = "👁 Tampilkan semua (manual)";
+        manualBtn.addEventListener("click", () => showWaRaw(acc));
+        actions.appendChild(manualBtn);
+        const rebuildBtn = document.createElement("button");
+        rebuildBtn.type = "button";
+        rebuildBtn.className = "btn btn-ghost";
+        rebuildBtn.textContent = "🧹 Bangun ulang inbox";
+        rebuildBtn.addEventListener("click", () => {
+          if (!window.confirm("Bangun ulang inbox akun " + acc.name + "?\n\n" +
+            "Riwayat lokal akun ini di dashboard dibuang dan dibangun ulang dari sinkronisasi WhatsApp. " +
+            "Sesi login TIDAK dihapus, tidak perlu scan QR ulang.\n\n" +
+            "Risiko: pesan yang tidak dikirim ulang WhatsApp saat menyambung lagi tidak kembali ke dashboard " +
+            "(tetap ada di HP). Pilihan manual tetap disimpan.")) return;
+          rebuildBtn.disabled = true;
+          rebuildBtn.textContent = "Membangun ulang…";
+          waFetch("/accounts/" + acc.id + "/rebuild-inbox", { method: "POST" })
+            .then(() => {
+              purgeWaAccountContacts(acc.id);
+              waLastSeq = 0;
+              waBaselineSeq = null;
+              return pollWaMessages();
+            })
+            .then(() => refresh())
+            .catch(err => { window.alert(err.message); refresh(); });
+        });
+        actions.appendChild(rebuildBtn);
+        if (acc.manualPeer) {
+          const clearManualBtn = document.createElement("button");
+          clearManualBtn.type = "button";
+          clearManualBtn.className = "btn btn-ghost";
+          clearManualBtn.textContent = "Hapus pilihan manual";
+          clearManualBtn.addEventListener("click", () => {
+            if (!window.confirm("Hapus pilihan manual akun " + acc.name +
+              "? Inbox kembali menampilkan semua percakapan akun ini.")) return;
+            waFetch("/accounts/" + acc.id + "/manual-peer", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ clear: true })
+            }).then(() => refreshWaAccounts())
+              .then(() => { waLastSeq = 0; waBaselineSeq = null; return pollWaMessages(); })
+              .then(() => refresh())
+              .catch(err => window.alert(err.message));
+          });
+          actions.appendChild(clearManualBtn);
         }
         if (editingId !== acc.id) {
           const editBtn = document.createElement("button");

@@ -20,7 +20,7 @@ const path = require("path");
 
 const HOST = "127.0.0.1";
 const PORT = 1879;
-const BRIDGE_VERSION = 6;
+const BRIDGE_VERSION = 7;
 const BRIDGE_BOOT_ID = Date.now().toString(36) + "-" +
   Math.random().toString(36).slice(2, 10);
 const SEND_TIMEOUT_MS = 30000; // batas menunggu konfirmasi server WA
@@ -32,6 +32,9 @@ const AUTH_ROOT = path.join(DATA_DIR, "wa-auth");
 const HISTORY_FILE = path.join(DATA_DIR, "wa-history.json");
 const ACCOUNTS_FILE = path.join(DATA_DIR, "wa-accounts.json");
 const LOG_FILE = path.join(DATA_DIR, "wa-bridge.log");
+const RAW_FILE = path.join(DATA_DIR, "wa-raw.json");
+const MANUAL_FILE = path.join(DATA_DIR, "wa-manual.json");
+const MAX_RAW = 1000;
 const MAX_HISTORY = 5000;
 const MAX_HISTORY_IMPORT = 500; // pesan terbaru per history sync
 const PLACEHOLDER_TEXT = "[Pesan belum terbaca — buka WhatsApp di HP]";
@@ -154,7 +157,7 @@ function noteSkip(acc, reason, detail) {
 ACCOUNTS.forEach(ensureState);
 
 // ---------- Riwayat chat lokal ----------
-let history = { seq: 0, messages: [] };
+let history = { seq: 0, messages: [], rebuildEpochs: {} };
 function loadHistory() {
   try {
     const raw = fs.readFileSync(HISTORY_FILE, "utf8");
@@ -164,7 +167,9 @@ function loadHistory() {
         (max, m) => Math.max(max, Number(m && m.seq) || 0), 0);
       history = {
         seq: Math.max(Number(parsed.seq) || 0, maxSeq, parsed.messages.length),
-        messages: parsed.messages
+        messages: parsed.messages,
+        rebuildEpochs: (parsed.rebuildEpochs && typeof parsed.rebuildEpochs === "object")
+          ? parsed.rebuildEpochs : {}
       };
     }
   } catch (e) { /* belum ada riwayat */ }
@@ -228,6 +233,14 @@ function findSeenMessage(msg) {
   const incoming = messageAddressSet(msg, acc);
   return candidates.find(existing => {
     if (!!existing.fromMe !== !!msg.fromMe) return false;
+    // Chat ke diri sendiri dan chat lawan bicara adalah dua
+    // percakapan berbeda walau ID/aliasnya bertabrakan. Menggabung
+    // keduanya adalah akar bersama tiga gejala: pesan dia tidak
+    // tampil di chat yang dibuka, chat kedua hilang tertelan, dan
+    // balasan pergi ke nomor pribadi sendiri.
+    if (typeof existing.selfChat === "boolean" &&
+        typeof msg.selfChat === "boolean" &&
+        existing.selfChat !== msg.selfChat) return false;
     const existingAddrs = messageAddressSet(existing, acc);
     const overlaps = [...incoming].some(a => existingAddrs.has(a));
     if (overlaps) return true;
@@ -415,6 +428,163 @@ history.messages.forEach(m => {
   }
   indexSeenMessage(m);
 });
+
+// ---------- Mode manual: semua mentah, tanpa saring/gabung ----------
+// Usulan Noah: tampilkan dulu semuanya, lalu ia memilih manual mana
+// percakapan yang benar. Setiap event pesan yang diterima bridge
+// dicatat apa adanya di sini SEBELUM penyaringan/penggabungan apa
+// pun, termasuk yang akhirnya dilewati, agar tidak ada yang hilang
+// diam-diam. Ini PC Noah sendiri, jadi alamat/nama/cuplikan tampil.
+let rawLog = loadRawLog();
+function loadRawLog() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(RAW_FILE, "utf8"));
+    if (Array.isArray(parsed)) return parsed.slice(-MAX_RAW);
+  } catch (e) { /* belum ada */ }
+  return [];
+}
+let rawSaveTimer = null;
+function saveRawLog() {
+  clearTimeout(rawSaveTimer);
+  rawSaveTimer = setTimeout(() => {
+    try {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+      const tmp = RAW_FILE + ".tmp";
+      fs.writeFileSync(tmp, JSON.stringify(rawLog.slice(-MAX_RAW)));
+      fs.renameSync(tmp, RAW_FILE);
+    } catch (e) { /* log mentah tidak boleh menjatuhkan bridge */ }
+  }, 300);
+  if (rawSaveTimer.unref) rawSaveTimer.unref();
+}
+function recordRaw(entry) {
+  rawLog.push(entry);
+  if (rawLog.length > MAX_RAW) rawLog = rawLog.slice(-MAX_RAW);
+  saveRawLog();
+}
+// Pilihan manual per akun: percakapan yang ditandai Noah sebagai
+// kontak yang benar. Persisten lokal, dipakai pesan masuk berikutnya
+// dan tujuan balas. Satu pilihan per akun (tiap nomor satu orang).
+let manualPeers = loadManualPeers();
+function loadManualPeers() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(MANUAL_FILE, "utf8"));
+    if (parsed && typeof parsed === "object") return parsed;
+  } catch (e) { /* belum ada pilihan manual */ }
+  return {};
+}
+function saveManualPeers() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tmp = MANUAL_FILE + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(manualPeers, null, 2));
+  fs.renameSync(tmp, MANUAL_FILE);
+}
+function manualPeerOf(accountId) {
+  return manualPeers[accountId] || null;
+}
+// Apakah key pesan ini milik percakapan pilihan manual akun itu?
+function matchesManual(acc, key) {
+  const manual = manualPeerOf(acc.id);
+  if (!manual || !key) return null;
+  const addrs = [key.remoteJid, key.remoteJidAlt]
+    .map(normalizeJid).filter(Boolean);
+  const manualAddrs = new Set(
+    [manual.remoteJid, manual.peerJid, ...(manual.aliases || [])]
+      .map(normalizeJid).filter(Boolean));
+  return addrs.some(a => manualAddrs.has(a)) ? manual : null;
+}
+// Daftar percakapan mentah TANPA penggabungan: dikelompokkan persis
+// per alamat remoteJid apa adanya, LID dan nomor tampil terpisah.
+function rawConversations(accountId) {
+  const acc = state[accountId];
+  const groups = new Map();
+  rawLog.filter(e => e.accountId === accountId).forEach(e => {
+    const key = e.remoteJid || "(tanpa alamat)";
+    let g = groups.get(key);
+    if (!g) {
+      g = {
+        remoteJid: e.remoteJid, remoteJidAlt: e.remoteJidAlt || null,
+        participant: e.participant || null,
+        participantAlt: e.participantAlt || null,
+        name: null, incoming: 0, outgoing: 0, skipped: 0,
+        lastText: "", lastAt: null, lastSource: null,
+        isOwn: !!(acc && e.remoteJid && isOwnJid(acc, e.remoteJid)),
+        aliases: [...new Set([e.remoteJid, e.remoteJidAlt,
+          e.participant, e.participantAlt].map(normalizeJid).filter(Boolean))]
+      };
+      groups.set(key, g);
+    }
+    if (e.fromMe) g.outgoing++; else g.incoming++;
+    if (e.decision && e.decision.startsWith("skip")) g.skipped++;
+    if (e.pushName && !e.fromMe) g.name = e.pushName;
+    if (!g.remoteJidAlt && e.remoteJidAlt) g.remoteJidAlt = e.remoteJidAlt;
+    e.aliases && e.aliases.forEach(a => {
+      if (!g.aliases.includes(a)) g.aliases.push(a);
+    });
+    if (!g.lastAt || (e.timestamp || 0) >= g.lastAt) {
+      g.lastAt = e.timestamp || null;
+      g.lastText = e.text || "";
+      g.lastSource = e.source || null;
+      g.lastFromMe = !!e.fromMe;
+    }
+  });
+  const manual = manualPeerOf(accountId);
+  return [...groups.values()]
+    .map(g => Object.assign(g, {
+      chosen: !!(manual && normalizeJid(manual.remoteJid) === normalizeJid(g.remoteJid))
+    }))
+    .sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0));
+}
+// Tetapkan pilihan manual lalu impor pesan mentah percakapan itu ke
+// riwayat normal, agar chat yang dipilih langsung tampil utuh walau
+// sebelumnya tersaring/tergabung salah.
+function setManualPeer(accountId, body) {
+  const acc = state[accountId];
+  if (!acc) return null;
+  refreshOwnIdentity(acc);
+  const remoteJid = normalizeJid(body && body.remoteJid);
+  if (!remoteJid) return null;
+  const aliases = [...new Set([remoteJid, body.remoteJidAlt,
+    ...(Array.isArray(body.aliases) ? body.aliases : [])]
+    .map(normalizeJid).filter(a => a && isPersonalJid(a)))];
+  const nonOwn = aliases.filter(a => !isOwnJid(acc, a));
+  const peerJid = normalizeJid(body.peerJid) ||
+    (nonOwn.includes(remoteJid) ? remoteJid : nonOwn[0]) || remoteJid;
+  const manual = {
+    remoteJid,
+    peerJid,
+    aliases,
+    name: String(body.name || "").trim().slice(0, 60) || null,
+    selfChat: isOwnJid(acc, peerJid),
+    chosenAt: Date.now()
+  };
+  manualPeers[accountId] = manual;
+  saveManualPeers();
+  let imported = 0;
+  rawLog.filter(e => e.accountId === accountId &&
+      normalizeJid(e.remoteJid) === remoteJid && e.text).forEach(e => {
+    const recorded = recordMessage({
+      id: String(e.id || (accountId + "-raw-" + e.timestamp)),
+      accountId, accountName: acc.name,
+      jid: manual.peerJid, peerJid: manual.peerJid,
+      remoteJid: manual.remoteJid, selfChat: manual.selfChat,
+      aliases: manual.aliases, fromMe: !!e.fromMe, text: e.text,
+      timestamp: e.timestamp || Date.now(),
+      pushName: e.fromMe ? null : (e.pushName || manual.name),
+      deliveryStatus: null, source: "manual-import"
+    });
+    if (recorded && !recorded._duplicate) imported++;
+  });
+  logDiag("manual-peer-set", {
+    account: accountId, peer: maskJid(peerJid), imported,
+    selfChat: manual.selfChat
+  });
+  return { manual, imported };
+}
+function clearManualPeer(accountId) {
+  delete manualPeers[accountId];
+  saveManualPeers();
+  logDiag("manual-peer-clear", { account: accountId });
+}
 
 // ---------- Baileys ----------
 let baileys = null;
@@ -605,6 +775,17 @@ function readOwnIdentity(accountId) {
   } catch (e) { /* belum ada sesi tersimpan */ }
   return ids;
 }
+// Identitas sendiri bisa baru muncul setelah pairing (creds.me
+// ditulis saat scan QR) atau LID sendiri baru dikenal saat socket
+// terbuka. Baca ulang sebelum memproses pesan/kirim agar history
+// sync awal tidak salah mengira alamat sendiri sebagai lawan bicara.
+function refreshOwnIdentity(acc) {
+  if (!acc) return;
+  rememberOwnIdentity(acc, readOwnIdentity(acc.id));
+  if (acc.sock && acc.sock.user) {
+    rememberOwnIdentity(acc, [acc.sock.user.id, acc.sock.user.lid]);
+  }
+}
 function rememberOwnIdentity(acc, values) {
   if (!acc) return;
   if (!Array.isArray(acc.ownJids)) acc.ownJids = [];
@@ -654,17 +835,27 @@ function learnKeyPairs(acc, key) {
       if (nb.endsWith("@lid") && na.endsWith("@s.whatsapp.net")) learnLidPn(acc, nb, na);
     });
 }
-// Alamat lawan bicara dari satu key pesan. Kandidat: remoteJid,
-// remoteJidAlt, participant, participantAlt. Alamat akun sendiri
-// disaring keluar; yang tersisa adalah lawan bicara. Bila semua
-// kandidat alamat sendiri, ini chat ke diri sendiri (selfChat).
+// Alamat lawan bicara dari satu key pesan. Di chat personal,
+// percakapan ditentukan remoteJid/remoteJidAlt SAJA. participant
+// TIDAK boleh jadi kandidat lawan bicara: pada pesan keluar dari HP
+// participant adalah alamat akun sendiri (sering @lid yang belum
+// dikenal sebagai milik sendiri), dan memasukkannya sebagai alias
+// membuat chat lawan bicara tercampur chat diri sendiri — pesan dia
+// lalu masuk percakapan lain, chat kedua tertelan gabungan, dan
+// balasan bisa pergi ke nomor pribadi. participant hanya dipakai
+// mempelajari pasangan LID<->nomor, dan sebagai cadangan bila
+// remoteJid tidak personal sama sekali.
 // peerJid = alamat pengalamatan percakapan (remoteJid lawan bicara,
 // bisa @lid); canonical = JID nomor bila dikenal, untuk nama/identitas.
 function peerAddress(acc, key) {
   if (!key) return null;
   learnKeyPairs(acc, key);
-  const raw = [key.remoteJid, key.remoteJidAlt, key.participant, key.participantAlt]
+  let raw = [key.remoteJid, key.remoteJidAlt]
     .map(normalizeJid).filter(j => j && isPersonalJid(j));
+  if (!raw.length) {
+    raw = [key.participant, key.participantAlt]
+      .map(normalizeJid).filter(j => j && isPersonalJid(j));
+  }
   const candidates = [...new Set(raw)];
   if (!candidates.length) return null;
   const nonOwn = candidates.filter(j => !isOwnJid(acc, j));
@@ -710,8 +901,9 @@ function jidAliases(acc, key, jid) {
   const set = new Set();
   const peer = key ? peerAddress(acc, key) : null;
   if (peer) peer.aliases.forEach(a => set.add(a));
-  [key && key.remoteJid, key && key.remoteJidAlt,
-   key && key.participant, key && key.participantAlt, jid].forEach(v => {
+  // participant sengaja tidak ikut: di DM itu alamat pengirim
+  // perangkat sendiri pada pesan keluar, bukan lawan bicara.
+  [key && key.remoteJid, key && key.remoteJidAlt, jid].forEach(v => {
     const n = normalizeJid(v);
     if (n) set.add(n);
   });
@@ -789,8 +981,12 @@ function plausiblePnJid(jid) {
 function chooseSendJid(acc, known, matched, opts) {
   const list = matched || (known && known.matched) || [];
   const sorted = list.slice().sort((a, b) => (b.seq || 0) - (a.seq || 0));
-  const selfConversation = !!(opts && opts.selfChat) ||
-    (sorted.length > 0 && sorted.every(m => m.selfChat));
+  // Hanya dashboard yang secara eksplisit membuka chat ke diri
+  // sendiri yang boleh mengirim ke alamat sendiri. Percakapan
+  // tersimpan yang semuanya selfChat tetapi ditampilkan sebagai
+  // kontak orang lain (mis. bernama Nezuko) TIDAK boleh diam-diam
+  // dikirimi ke nomor pribadi — itu persis gejala yang dilaporkan.
+  const selfConversation = !!(opts && opts.selfChat);
   const usable = j => {
     const n = normalizeJid(j);
     if (!n || !isPersonalJid(n)) return null;
@@ -858,6 +1054,7 @@ class SendError extends Error {
 // "sent" hanya bila Baileys mengembalikan message id; semua kegagalan
 // dilempar sebagai SendError agar bubble tampil ⚠, bukan centang.
 async function sendWaMessage(acc, rawJid, text, opts) {
+  refreshOwnIdentity(acc);
   // Pulihkan pemetaan LID<->nomor dari store Baileys bila ada.
   try {
     const store = acc.sock && acc.sock.signalRepository &&
@@ -898,7 +1095,17 @@ async function sendWaMessage(acc, rawJid, text, opts) {
         409, "ambiguous-self-address");
     }
   }
-  const jid = chooseSendJid(acc, known, known.matched, { selfChat });
+  let jid = chooseSendJid(acc, known, known.matched, { selfChat });
+  // Pilihan manual: bila percakapan yang dibalas adalah pilihan
+  // Noah, tujuan balas selalu alamat pilihannya.
+  const manual = manualPeerOf(acc.id);
+  if (manual && (rawIsOwn || known.matched.some(m =>
+      [m.peerJid, m.remoteJid, ...(m.aliases || [])].map(normalizeJid)
+        .includes(normalizeJid(manual.remoteJid)) ||
+      [m.peerJid, ...(m.aliases || [])].map(normalizeJid)
+        .includes(normalizeJid(manual.peerJid))))) {
+    if (manual.selfChat || !isOwnJid(acc, manual.peerJid)) jid = manual.peerJid;
+  }
   if (!jid) {
     logDiag("send-rejected-self-address", { account: acc.id, jid: maskJid(rawJid) });
     throw new SendError(
@@ -1052,15 +1259,26 @@ async function enrichAddressMapping(acc, msg) {
   } catch (e) { /* pemetaan tambahan; handler utama tetap jalan */ }
 }
 
-function handleWaMessage(accountId, msg, source) {
+function handleWaMessageInner(accountId, msg, source) {
   const acc = state[accountId];
   if (!acc) return null;
+  refreshOwnIdentity(acc);
   acc.stats.lastEventAt = Date.now();
   if (!msg || !msg.key) {
     noteSkip(acc, "no-key", { source });
     return null;
   }
-  const peer = peerAddress(acc, msg.key);
+  let peer = peerAddress(acc, msg.key);
+  // Pilihan manual Noah menang atas tebakan alamat: percakapan yang
+  // ia tandai selalu memakai alamat lawan bicara pilihannya.
+  const manual = matchesManual(acc, msg.key);
+  if (manual) {
+    peer = {
+      peerJid: manual.peerJid, canonical: manual.peerJid,
+      addressingJid: manual.remoteJid,
+      aliases: manual.aliases, selfChat: !!manual.selfChat
+    };
+  }
   const jid = peer ? peer.canonical : canonicalJid(acc, msg.key);
   if (!jid || jid === "status@broadcast") {
     noteSkip(acc, "no-jid", { source, jid: maskJid(msg.key.remoteJid) });
@@ -1104,7 +1322,7 @@ function handleWaMessage(accountId, msg, source) {
     fromMe: !!msg.key.fromMe,
     text,
     timestamp: ts,
-    pushName: msg.key.fromMe ? null : pushName,
+    pushName: msg.key.fromMe ? null : (pushName || (manual && manual.name) || null),
     deliveryStatus: msg.key.fromMe ? deliveryStatusOf(msg.status) : null,
     source: source || "notify"
   });
@@ -1133,6 +1351,41 @@ function handleWaMessage(accountId, msg, source) {
       fromMe: !!msg.key.fromMe, seq: recorded.seq
     });
   }
+  return recorded;
+}
+
+// Pintu masuk resmi: catat mentah dulu (tanpa saring/gabung), baru
+// proses normal. Keputusan akhir ikut dicatat agar mode manual
+// memperlihatkan mana yang tersimpan dan mana yang dilewati.
+function handleWaMessage(accountId, msg, source) {
+  const acc = state[accountId];
+  const key = (msg && msg.key) || {};
+  let text = "";
+  try { text = extractText(msg && msg.message) || ""; } catch (e) { /* mentah tetap dicatat */ }
+  const entry = {
+    accountId, source: source || "notify",
+    id: key.id ? String(key.id) : null,
+    remoteJid: normalizeJid(key.remoteJid),
+    remoteJidAlt: normalizeJid(key.remoteJidAlt),
+    participant: normalizeJid(key.participant),
+    participantAlt: normalizeJid(key.participantAlt),
+    fromMe: !!key.fromMe,
+    pushName: (msg && msg.pushName) || null,
+    timestamp: timestampMs(msg && msg.messageTimestamp),
+    text: text.slice(0, 300),
+    decision: "pending"
+  };
+  const recorded = handleWaMessageInner(accountId, msg, source);
+  if (!recorded) {
+    entry.decision = "skip:" + ((acc && acc.stats.lastSkipReason) || "unknown");
+  } else if (recorded._duplicate) {
+    entry.decision = "duplicate";
+  } else {
+    entry.decision = recorded.selfChat ? "stored-self" : "stored";
+  }
+  entry.peerJid = recorded ? recorded.peerJid : null;
+  entry.aliases = recorded ? (recorded.aliases || []) : [];
+  recordRaw(entry);
   return recorded;
 }
 
@@ -1455,6 +1708,98 @@ async function disconnectAccount(accountId, logout) {
   return acc;
 }
 
+// Ringkasan percakapan tersimpan per akun untuk panel diagnostik:
+// satu screenshot panel harus memperlihatkan apakah percakapan yang
+// tampil itu chat ke diri sendiri atau lawan bicara, berapa pesan
+// masuk/keluar, dan dari sumber apa pesan terakhir datang.
+function conversationDiagnostics(accountId) {
+  const acc = state[accountId];
+  const groups = new Map();
+  history.messages.filter(m => m.accountId === accountId).forEach(m => {
+    const peer = normalizeJid(m.peerJid) || normalizeJid(m.jid) || "?";
+    const pnAlias = [m.jid, ...(m.aliases || [])].map(normalizeJid)
+      .find(a => a && a.endsWith("@s.whatsapp.net") &&
+        (m.selfChat || !(acc && isOwnJid(acc, a))));
+    const key = (m.selfChat ? "self:" : "peer:") + (pnAlias || peer);
+    let g = groups.get(key);
+    if (!g) {
+      g = {
+        peer: maskJid(peer),
+        peerType: peer.endsWith("@lid") ? "lid" : "pn",
+        selfChat: !!m.selfChat,
+        name: null, incoming: 0, outgoing: 0,
+        lastSource: null, lastAt: null, lastSeq: 0
+      };
+      groups.set(key, g);
+    }
+    if (m.fromMe) g.outgoing++; else g.incoming++;
+    if (!m.fromMe && m.pushName) g.name = m.pushName;
+    if ((m.seq || 0) >= g.lastSeq) {
+      g.lastSeq = m.seq || 0;
+      g.lastSource = m.source || null;
+      g.lastAt = m.timestamp || null;
+    }
+  });
+  return [...groups.values()].sort((a, b) => b.lastSeq - a.lastSeq).slice(0, 12);
+}
+function maskedOwnJids(acc) {
+  refreshOwnIdentity(acc);
+  return (acc.ownJids || []).map(j =>
+    (j.endsWith("@lid") ? "lid " : "nomor ") + maskJid(j));
+}
+
+// Bangun ulang inbox satu akun TANPA menghapus sesi login: riwayat
+// lokal akun itu dibuang, lalu socket disambung ulang agar WhatsApp
+// mengirim sinkronisasi lagi. Ini jalan pemulihan bersih bila
+// identitas percakapan lama sudah tercampur (chat diri sendiri
+// menyamar sebagai kontak, alias salah) dan tambalan tidak cukup.
+// Risiko jujur: pesan yang tidak dikirim ulang WhatsApp saat
+// reconnect tidak kembali ke dashboard (tetap ada di HP).
+async function rebuildAccountInbox(accountId) {
+  const acc = state[accountId];
+  if (!acc) return null;
+  refreshOwnIdentity(acc);
+  const before = history.messages.length;
+  history.messages = history.messages.filter(m => m.accountId !== accountId);
+  const removed = before - history.messages.length;
+  // Indeks dedupe dibangun ulang dari sisa riwayat.
+  seenIds.clear();
+  history.messages.forEach(indexSeenMessage);
+  if (!history.rebuildEpochs) history.rebuildEpochs = {};
+  history.rebuildEpochs[accountId] = Date.now();
+  history.seq++; // seq tidak mundur; dashboard tahu ada perubahan
+  saveHistory();
+  acc.rawMessages = new Map();
+  rawLog = rawLog.filter(e => e.accountId !== accountId);
+  saveRawLog();
+  acc.stats = {
+    received: 0, imported: 0, skipped: 0,
+    incoming: 0, outgoing: 0, duplicates: 0,
+    lastMessageAt: null, lastEventAt: null,
+    lastIncomingAt: null, lastIncomingSource: null,
+    lastIncomingJid: null,
+    lastSkippedAt: null, lastSkipReason: null, skipReasons: {},
+    historySyncs: 0, lastHistoryAt: null,
+    lastHistoryOffered: 0, lastHistoryImported: 0,
+    chatsSeen: 0, lastChatAt: null
+  };
+  logDiag("rebuild-inbox", { account: accountId, removed });
+  const hadSession = hasSavedSession(accountId);
+  if (acc.sock) await disconnectAccount(accountId, false);
+  if (hadSession) {
+    // Sambung ulang dengan sesi yang sama (tanpa scan QR) agar
+    // history sync / pesan offline mengalir lagi ke inbox bersih.
+    setTimeout(() => {
+      connectAccount(accountId).catch(e => {
+        acc.status = "terputus";
+        acc.lastError = String(e && e.message || e);
+      });
+    }, 800);
+    acc.status = "menghubungkan";
+  }
+  return { removed, epoch: history.rebuildEpochs[accountId], hadSession };
+}
+
 function publicAccount(acc) {
   return {
     id: acc.id,
@@ -1465,6 +1810,11 @@ function publicAccount(acc) {
     lastError: acc.lastError,
     hasSession: hasSavedSession(acc.id),
     ownJids: acc.ownJids || [],
+    ownMasked: maskedOwnJids(acc),
+    bridgeVersion: BRIDGE_VERSION,
+    conversations: conversationDiagnostics(acc.id),
+    manualPeer: manualPeerOf(acc.id),
+    rawCount: rawLog.filter(e => e.accountId === acc.id).length,
     stats: acc.stats,
     storedMessages: history.messages.filter(m => m.accountId === acc.id).length
   };
@@ -1509,6 +1859,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         depsReady: !!baileys,
+        bridgeVersion: BRIDGE_VERSION, bootId: BRIDGE_BOOT_ID,
         accounts: ACCOUNTS.map(a => publicAccount(state[a.id]))
       });
     }
@@ -1579,6 +1930,43 @@ const server = http.createServer(async (req, res) => {
       await disconnectAccount(acc.id, body.logout !== false);
       return sendJson(res, 200, { ok: true, account: publicAccount(acc) });
     }
+    if (req.method === "POST" && parts[0] === "accounts" && parts[2] === "rebuild-inbox") {
+      const acc = state[parts[1]];
+      if (!acc) return sendJson(res, 404, { ok: false, error: "akun tidak dikenal" });
+      const result = await rebuildAccountInbox(acc.id);
+      return sendJson(res, 200, {
+        ok: true, removed: result.removed, epoch: result.epoch,
+        hadSession: result.hadSession, seq: history.seq,
+        bootId: BRIDGE_BOOT_ID, account: publicAccount(acc)
+      });
+    }
+    if (req.method === "GET" && parts[0] === "accounts" && parts[2] === "raw") {
+      const acc = state[parts[1]];
+      if (!acc) return sendJson(res, 404, { ok: false, error: "akun tidak dikenal" });
+      refreshOwnIdentity(acc);
+      return sendJson(res, 200, {
+        ok: true, bridgeVersion: BRIDGE_VERSION,
+        account: publicAccount(acc),
+        manualPeer: manualPeerOf(acc.id),
+        conversations: rawConversations(acc.id),
+        messages: rawLog.filter(e => e.accountId === acc.id).slice(-300).reverse()
+      });
+    }
+    if (req.method === "POST" && parts[0] === "accounts" && parts[2] === "manual-peer") {
+      const acc = state[parts[1]];
+      if (!acc) return sendJson(res, 404, { ok: false, error: "akun tidak dikenal" });
+      const body = await readBody(req);
+      if (body && body.clear) {
+        clearManualPeer(acc.id);
+        return sendJson(res, 200, { ok: true, manualPeer: null, account: publicAccount(acc) });
+      }
+      const result = setManualPeer(acc.id, body || {});
+      if (!result) return sendJson(res, 400, { ok: false, error: "remoteJid wajib diisi" });
+      return sendJson(res, 200, {
+        ok: true, manualPeer: result.manual, imported: result.imported,
+        seq: history.seq, account: publicAccount(acc)
+      });
+    }
     if (req.method === "GET" && url.pathname === "/messages") {
       const since = Number(url.searchParams.get("since")) || 0;
       // Bila seq server mundur (riwayat lama/tertimpa), jangan biarkan
@@ -1588,7 +1976,8 @@ const server = http.createServer(async (req, res) => {
       const messages = reset ? history.messages.slice()
         : history.messages.filter(m => m.seq > since);
       return sendJson(res, 200, {
-        ok: true, seq: history.seq, bootId: BRIDGE_BOOT_ID, reset, messages
+        ok: true, seq: history.seq, bootId: BRIDGE_BOOT_ID, reset, messages,
+        rebuildEpochs: history.rebuildEpochs || {}
       });
     }
     if (req.method === "POST" && url.pathname === "/send") {
@@ -1640,5 +2029,8 @@ module.exports = {
   sendWaMessage, chooseSendJid, plausiblePnJid, socketReady,
   isOwnJid, rememberOwnIdentity, peerAddress, learnLidPn, distinctPeerGroups,
   deliveryStatusOf, applyMessageUpdates, SendError,
+  conversationDiagnostics, rebuildAccountInbox, refreshOwnIdentity,
+  rawConversations, setManualPeer, clearManualPeer, manualPeerOf,
+  matchesManual, get rawLog() { return rawLog; },
   state, history, server, PLACEHOLDER_TEXT, BRIDGE_VERSION
 };

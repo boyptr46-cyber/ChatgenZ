@@ -50,6 +50,15 @@ Di Windows, jalankan **`run.bat`**:
 4. Server dan jembatan WhatsApp menyala **tersembunyi**, browser terbuka ke http://localhost:1878, lalu jendela CMD tertutup sendiri.
 5. Di dashboard, klik **📱 Akun WhatsApp**, tekan Hubungkan pada akun Marketing, lalu scan QR dari HP nomor itu (WhatsApp → Perangkat tertaut → Tautkan perangkat). Ulangi untuk Desain, Toko, dan Engineer.
 
+### Mode manual & pemulihan inbox
+
+Chat ke diri sendiri tidak pernah digabung ke kontak lawan bicara dan sebaliknya; alamat percakapan ditentukan `remoteJid`/`remoteJidAlt`, bukan `participant` (pada pesan keluar itu alamat perangkat sendiri). Panel **📱 Akun WhatsApp** menampilkan diagnostik per akun: alamat akun sendiri tersamar, versi bridge, ringkasan percakapan tersimpan (chat diri sendiri ditandai ⚠, jumlah masuk/keluar, sumber pesan terakhir), dan detail chat menampilkan alamat percakapan, alamat lawan bicara, alamat akun sendiri, serta versi terpasang — satu screenshot cukup untuk melihat akar masalah.
+
+Bila identitas percakapan lama sudah tercampur, ada dua jalan pemulihan tanpa scan QR ulang:
+
+- **👁 Tampilkan semua (manual)** per akun: semua percakapan/pesan mentah yang diterima bridge ditampilkan apa adanya tanpa penyaringan dan tanpa penggabungan (alamat, nama, arah, waktu, cuplikan, keputusan tersimpan/dilewati). Tekan **✓ Pilih percakapan ini** pada percakapan yang benar dan beri nama kontaknya; pilihan manual tersimpan persisten di `data/wa-manual.json`, dipakai untuk pesan masuk berikutnya dan tujuan balas, dan Inbox normal sesudahnya hanya menampilkan percakapan pilihan itu untuk akun tersebut. Pilihan bisa dihapus dari panel akun.
+- **🧹 Bangun ulang inbox** per akun: riwayat lokal dan log mentah akun itu dibuang lalu socket disambung ulang dengan sesi login yang sama agar sinkronisasi WhatsApp membangun inbox bersih. Sesi login tidak dihapus. Risiko: pesan yang tidak dikirim ulang WhatsApp saat reconnect tidak kembali ke dashboard (tetap ada di HP), jadi pakai mode manual dulu bila percakapannya masih terlihat di sana.
+
 Untuk menghentikan server dan jembatan WhatsApp tersembunyi itu, jalankan **`stop.bat`** — hanya proses di port 1878 dan 1879 yang ditutup, sesi login tidak dihapus.
 
 Update juga bisa dari dalam aplikasi: tombol "🔄 Cek update" mengecek GitHub tiap 15 detik (perbandingan commit, semua file) dan berubah kuning "⬆️ Update sekarang" bila ada versi baru. Klik tombol itu kapan saja — saat abu-abu ia mengecek saat itu juga lalu langsung update bila ada versi baru, saat kuning ia langsung update. Server menutup dirinya, menarik update dari GitHub, menyala lagi tersembunyi, dan halaman memuat ulang otomatis.
