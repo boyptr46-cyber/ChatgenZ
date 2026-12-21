@@ -4,7 +4,16 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ChatgenZ</title>
-<link rel="stylesheet" href="css/style.css">
+<script>
+// Teruskan penanda versi (?v=...) ke CSS/JS agar klik Update benar-benar
+// mengambil file baru, bukan salinan lama dari cache browser.
+var chatgenzQ = "";
+try {
+  var chatgenzV = new URLSearchParams(window.location.search).get("v");
+  if (chatgenzV) chatgenzQ = "?v=" + encodeURIComponent(chatgenzV);
+} catch (e) { /* abaikan */ }
+document.write('<link rel="stylesheet" href="css/style.css' + chatgenzQ + '">');
+</script>
 </head>
 <body>
 <div class="app" id="app">
@@ -69,7 +78,9 @@
     <div class="modal-body" id="modalBody"></div>
   </div>
 </div>
-<script src="js/data.js"></script>
-<script src="js/app.js"></script>
+<script>
+document.write('<script src="js/data.js' + chatgenzQ + '"><\/script>');
+document.write('<script src="js/app.js' + chatgenzQ + '"><\/script>');
+</script>
 </body>
 </html>
