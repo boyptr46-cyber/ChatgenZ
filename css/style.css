@@ -206,3 +206,36 @@ body {
   .messages { padding: 14px 4% 10px; }
   .bubble { max-width: 82%; }
 }
+
+/* ---------- Edit link & edit pesan ---------- */
+.edit-github-link {
+  font-size: 13px; font-weight: 600; color: var(--wa-dark);
+  text-decoration: none; padding: 8px 10px; border-radius: 18px;
+  white-space: nowrap; align-self: center;
+}
+.edit-github-link:hover { background: rgba(0,0,0,.06); text-decoration: underline; }
+.bubble a { color: #027eb5; text-decoration: underline; word-break: break-all; }
+.bubble a:hover { color: #015c85; }
+.bubble .edited-label { font-style: italic; }
+.bubble .edit-btn {
+  position: absolute; top: 2px; right: 4px;
+  border: none; background: rgba(255,255,255,.85); cursor: pointer;
+  width: 24px; height: 24px; border-radius: 50%;
+  font-size: 12px; line-height: 1; opacity: 0; transition: opacity .15s;
+  box-shadow: 0 1px 2px rgba(0,0,0,.18);
+}
+.bubble.out:hover .edit-btn, .bubble.out:focus-within .edit-btn { opacity: 1; }
+@media (hover: none) { .bubble .edit-btn { opacity: .75; } }
+.edit-banner {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 8px 16px; background: #fdf3c6; color: #54656f;
+  font-size: 13.5px; border-top: 1px solid var(--wa-border);
+}
+.edit-banner[hidden] { display: none; }
+.edit-banner button {
+  border: none; background: transparent; cursor: pointer;
+  color: var(--wa-dark); font-weight: 600; font-size: 13.5px;
+}
+@media (max-width: 900px) {
+  .edit-github-link { font-size: 12px; padding: 6px 6px; }
+}
