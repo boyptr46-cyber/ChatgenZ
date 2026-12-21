@@ -616,48 +616,79 @@
   });
 
   // ---------- Tombol Update ----------
-  // Abu-abu = versi terbaru. Kuning cerah = ada commit baru di GitHub.
+  // Abu-abu = file yang sedang berjalan sama persis dengan GitHub.
+  // Kuning cerah = ada file di GitHub yang berbeda dari yang berjalan.
+  // Perbandingan isi file (bukan penanda versi tersimpan) supaya tombol
+  // tidak pernah mengaku "terbaru" padahal file lokal masih lama.
   const updateBtn = document.getElementById("updateBtn");
-  const UPDATE_API = "https://api.github.com/repos/boyptr46-cyber/ChatgenZ/commits/main";
-  let runningSha = null;   // commit saat halaman dimuat
-  let latestSha = null;    // commit terbaru yang diketahui
-  try { runningSha = localStorage.getItem("chatgenz_sha") || null; } catch (e) { /* abaikan */ }
+  const RAW_BASE = "https://raw.githubusercontent.com/boyptr46-cyber/ChatgenZ/main/";
+  const UPDATE_FILES = ["index.html", "css/style.css", "js/data.js", "js/app.js"];
+  let updateAvailable = false;
+  let updateChecked = false;
+
+  function normalize(text) {
+    return text.replace(/\r\n/g, "\n").replace(/\s+$/, "");
+  }
 
   function markUpdate(available) {
+    updateAvailable = available;
     updateBtn.classList.toggle("has-update", available);
     updateBtn.title = available
-      ? "Ada versi baru! Klik untuk update"
-      : "Sudah versi terbaru";
+      ? "Ada versi baru di GitHub! Klik untuk memuat ulang. Bila tetap kuning, jalankan run.bat lagi untuk menarik update-nya"
+      : "Sudah versi terbaru, sama dengan GitHub";
+  }
+
+  function fetchText(url) {
+    return fetch(url, { cache: "no-store" }).then(r => {
+      if (!r.ok) throw new Error(r.status);
+      return r.text();
+    });
   }
 
   function checkUpdate() {
-    fetch(UPDATE_API, { headers: { "Accept": "application/vnd.github+json" }, cache: "no-store" })
-      .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
-      .then(data => {
-        if (!data || !data.sha) return;
-        latestSha = data.sha;
-        if (!runningSha) {
-          runningSha = latestSha;
-          try { localStorage.setItem("chatgenz_sha", runningSha); } catch (e) { /* abaikan */ }
-          markUpdate(false);
-        } else {
-          markUpdate(latestSha !== runningSha);
+    const stamp = Date.now();
+    const jobs = UPDATE_FILES.map(file =>
+      Promise.all([
+        fetchText(file + "?check=" + stamp),
+        fetchText(RAW_BASE + file + "?check=" + stamp)
+      ]).then(pair => normalize(pair[0]) !== normalize(pair[1]))
+    );
+    return Promise.all(jobs)
+      .then(results => {
+        updateChecked = true;
+        const available = results.some(Boolean);
+        markUpdate(available);
+        if (!available) {
+          try { sessionStorage.removeItem("chatgenz_update_clicked"); } catch (e) { /* abaikan */ }
         }
+        return available;
       })
-      .catch(() => { /* gagal jaringan: tombol tetap abu-abu, tenang */ });
+      .catch(() => {
+        // Gagal jaringan: jangan mengaku terbaru, biarkan keadaan terakhir.
+        if (!updateChecked) updateBtn.title = "Gagal memeriksa update, periksa koneksi internet";
+        return updateAvailable;
+      });
   }
 
   updateBtn.addEventListener("click", () => {
-    if (latestSha && runningSha && latestSha !== runningSha) {
-      try { localStorage.setItem("chatgenz_sha", latestSha); } catch (e) { /* abaikan */ }
+    if (updateAvailable) {
+      let alreadyTried = false;
+      try { alreadyTried = sessionStorage.getItem("chatgenz_update_clicked") === "1"; } catch (e) { /* abaikan */ }
+      if (alreadyTried) {
+        window.alert("File lokal masih versi lama, jadi memuat ulang saja tidak cukup.\n\nTutup server (Ctrl+C di jendela run.bat), jalankan run.bat lagi supaya update ditarik dari GitHub, lalu refresh halaman ini.");
+        return;
+      }
+      try { sessionStorage.setItem("chatgenz_update_clicked", "1"); } catch (e) { /* abaikan */ }
       const url = new URL(window.location.href);
-      url.searchParams.set("v", latestSha.slice(0, 8) + "-" + Date.now());
+      url.searchParams.set("v", String(Date.now()));
       window.location.replace(url.toString());
     } else {
-      checkUpdate();
-      const old = updateBtn.textContent;
-      updateBtn.textContent = "✓ Terbaru";
-      setTimeout(() => { updateBtn.textContent = old; }, 1800);
+      checkUpdate().then(available => {
+        if (available) return;
+        const old = updateBtn.textContent;
+        updateBtn.textContent = "✓ Terbaru";
+        setTimeout(() => { updateBtn.textContent = old; }, 1800);
+      });
     }
   });
 
