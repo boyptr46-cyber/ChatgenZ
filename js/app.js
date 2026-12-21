@@ -1233,27 +1233,33 @@
   // Perbandingan isi file (bukan penanda versi tersimpan) supaya tombol
   // tidak pernah mengaku "terbaru" padahal file lokal masih lama.
   const updateBtn = document.getElementById("updateBtn");
+  const versionLabel = document.getElementById("versionLabel");
   const RAW_BASE = "https://raw.githubusercontent.com/boyptr46-cyber/ChatgenZ/main/";
-  const UPDATE_FILES = ["index.html", "css/style.css", "js/data.js", "js/app.js"];
-  // Cek otomatis tiap 15 detik (bukan 60) supaya versi baru cepat
-  // ketahuan. File lokal hanya diambil sekali per halaman (isinya tidak
-  // berubah selama halaman berjalan), jadi tiap cek berikutnya hanya
-  // menarik file raw GitHub; tab tersembunyi dilewati dan cek langsung
-  // dijalankan lagi saat tab kembali terlihat/fokus.
+  // Cadangan untuk server lama yang belum punya endpoint status:
+  // bandingkan juga file backend, bukan hanya tampilan, supaya
+  // perbaikan server/bridge tetap terdeteksi sebagai update.
+  const UPDATE_FILES = ["index.html", "css/style.css", "js/data.js", "js/app.js",
+    "server.py", "wa/bridge.js", "run.bat", "stop.bat", "package.json"];
+  // Cek otomatis tiap 15 detik tanpa klik, dan langsung saat tab
+  // kembali terlihat/fokus. Sumber utama: endpoint server lokal yang
+  // membandingkan commit Git lokal vs main di GitHub (semua file
+  // terdeteksi). File lokal TIDAK di-cache seumur halaman: snapshot
+  // lama membuat tombol kuning selamanya walau update sudah terpasang.
   const UPDATE_CHECK_MS = 15000;
   let updateAvailable = false;
-  let updateChecked = false;
+  let updateFailed = false;
   let updateBusy = false;       // sedang mengecek manual / mengupdate
   let updateCheckPromise = null;
   let lastUpdateCheckAt = 0;
-  let localFilesPromise = null;
   let updateLabelTimer = null;
+  let installedVersion = null;
 
   function normalize(text) {
     return text.replace(/\r\n/g, "\n").replace(/\s+$/, "");
   }
 
   function stateLabel() {
+    if (updateFailed && updateAvailable) return "⚠ Gagal update — coba lagi";
     return updateAvailable ? "⬆️ Update sekarang" : "🔄 Cek update";
   }
 
@@ -1270,8 +1276,19 @@
     }, 1800);
   }
 
+  function setVersionLabel(localShort, remoteShort) {
+    if (!versionLabel) return;
+    if (localShort) installedVersion = localShort;
+    if (!installedVersion) { versionLabel.textContent = ""; return; }
+    versionLabel.textContent = "Versi " + installedVersion +
+      (remoteShort && remoteShort !== installedVersion ? " → " + remoteShort : "");
+    versionLabel.title = "Commit yang terpasang di PC ini" +
+      (remoteShort && remoteShort !== installedVersion ? "; versi baru di GitHub: " + remoteShort : "; sudah sama dengan GitHub");
+  }
+
   function markUpdate(available) {
     updateAvailable = available;
+    if (!available) updateFailed = false;
     updateBtn.classList.toggle("has-update", available);
     updateBtn.title = available
       ? "Ada versi baru di GitHub! Klik untuk update sekarang: server ditutup otomatis, update ditarik, server menyala lagi, halaman memuat ulang"
@@ -1286,14 +1303,14 @@
     });
   }
 
-  function localFiles() {
-    if (!localFilesPromise) {
-      const stamp = Date.now();
-      localFilesPromise = Promise.all(
-        UPDATE_FILES.map(file => fetchText(file + "?check=" + stamp).then(normalize))
-      ).catch(err => { localFilesPromise = null; throw err; });
-    }
-    return localFilesPromise;
+  function checkViaFiles() {
+    const stamp = Date.now();
+    return Promise.all(UPDATE_FILES.map(file =>
+      Promise.all([
+        fetchText(file + "?check=" + stamp).then(normalize),
+        fetchText(RAW_BASE + file + "?check=" + stamp).then(normalize)
+      ]).then(pair => pair[0] !== pair[1])
+    )).then(results => results.some(Boolean));
   }
 
   // Mengembalikan true (ada update), false (terbaru), atau null (gagal
@@ -1301,27 +1318,34 @@
   function checkUpdate() {
     if (updateCheckPromise) return updateCheckPromise;
     lastUpdateCheckAt = Date.now();
-    const stamp = Date.now();
-    updateCheckPromise = localFiles()
-      .then(locals => Promise.all(UPDATE_FILES.map((file, i) =>
-        fetchText(RAW_BASE + file + "?check=" + stamp)
-          .then(remote => locals[i] !== normalize(remote))
-      )))
-      .then(results => {
-        updateChecked = true;
-        const available = results.some(Boolean);
-        markUpdate(available);
-        if (!available) {
-          try { sessionStorage.removeItem("chatgenz_update_clicked"); } catch (e) { /* abaikan */ }
-        }
-        return available;
-      })
-      .catch(() => {
-        // Gagal jaringan: jangan mengaku terbaru, biarkan keadaan terakhir.
-        if (!updateChecked) updateBtn.title = "Gagal memeriksa update, periksa koneksi internet";
+    updateCheckPromise = fetch("__chatgenz/update-status?check=" + Date.now(), {
+      headers: { "X-ChatgenZ-Update": "1" }, cache: "no-store"
+    }).then(r => {
+      if (!r.ok) throw new Error(r.status);
+      return r.json();
+    }).then(status => {
+      setVersionLabel(status.localShort, status.remoteShort);
+      if (status.lastUpdate && status.lastUpdate.ok === false && status.updateAvailable) {
+        updateFailed = true;
+      }
+      if (status.updateAvailable === null || status.updateAvailable === undefined) {
+        updateBtn.title = "Gagal memeriksa update: " + (status.error || "tidak diketahui");
         return null;
-      })
-      .then(result => { updateCheckPromise = null; return result; });
+      }
+      markUpdate(Boolean(status.updateAvailable));
+      if (!status.updateAvailable) {
+        try { sessionStorage.removeItem("chatgenz_update_clicked"); } catch (e) { /* abaikan */ }
+      }
+      return Boolean(status.updateAvailable);
+    }).catch(() => checkViaFiles().then(available => {
+      // Server lama tanpa endpoint status: hasil perbandingan file.
+      markUpdate(available);
+      return available;
+    })).catch(() => {
+      // Gagal jaringan: jangan mengaku terbaru, biarkan keadaan terakhir.
+      updateBtn.title = "Gagal memeriksa update, periksa koneksi internet";
+      return null;
+    }).then(result => { updateCheckPromise = null; return result; });
     return updateCheckPromise;
   }
 
@@ -1331,43 +1355,59 @@
     window.location.replace(url.toString());
   }
 
+  function fetchPing() {
+    return fetch("__chatgenz/ping?check=" + Date.now(), { cache: "no-store" })
+      .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); });
+  }
+
   // Tombol Update benar-benar memperbarui: server lokal menutup dirinya
   // sendiri (tanpa Ctrl+C), menarik versi terbaru dari GitHub, menyala
-  // lagi tersembunyi, lalu halaman ini memuat ulang otomatis.
+  // lagi tersembunyi, lalu halaman ini memuat ulang otomatis. Restart
+  // dipastikan dari bootId server yang berubah, bukan tebakan waktu.
   function applyUpdate() {
     updateBusy = true;
     updateBtn.disabled = true;
     setUpdateLabel("⏳ Mengupdate…");
-    fetch("__chatgenz/update", {
-      method: "POST",
-      headers: { "X-ChatgenZ-Update": "1" },
-      cache: "no-store"
-    }).then(r => {
-      if (!r.ok) throw new Error(r.status);
-      setUpdateLabel("⏳ Menunggu server…");
-      let sawDown = false;
-      let tries = 0;
-      const poll = () => {
-        tries += 1;
-        fetch("__chatgenz/ping?check=" + Date.now(), { cache: "no-store" })
-          .then(r => {
-            if (!r.ok) throw new Error(r.status);
-            if (sawDown || tries > 25) reloadFresh();
-            else setTimeout(poll, 1000);
-          })
-          .catch(() => {
+    fetchPing().catch(() => null).then(before => {
+      const oldBoot = before && before.bootId;
+      return fetch("__chatgenz/update", {
+        method: "POST",
+        headers: { "X-ChatgenZ-Update": "1" },
+        cache: "no-store"
+      }).then(r => {
+        if (!r.ok) throw new Error(r.status);
+        setUpdateLabel("⏳ Menunggu server…");
+        let sawDown = false;
+        let tries = 0;
+        const poll = () => {
+          tries += 1;
+          fetchPing().then(ping => {
+            if (sawDown || (oldBoot && ping.bootId && ping.bootId !== oldBoot)) {
+              reloadFresh();
+            } else if (tries > 90) {
+              updateBusy = false;
+              updateBtn.disabled = false;
+              updateFailed = true;
+              setUpdateLabel(stateLabel());
+              window.alert("Update belum selesai: server belum restart dengan versi baru.\n\nKlik tombol update untuk coba lagi, atau jalankan run.bat (server lama ditutup otomatis tanpa Ctrl+C).");
+            } else {
+              setTimeout(poll, 1000);
+            }
+          }).catch(() => {
             sawDown = true;
             if (tries > 90) {
               updateBusy = false;
               updateBtn.disabled = false;
+              updateFailed = true;
               setUpdateLabel(stateLabel());
               window.alert("Server belum menyala lagi setelah update.\n\nJalankan run.bat lagi, server lama di port 1878 akan ditutup otomatis tanpa Ctrl+C.");
             } else {
               setTimeout(poll, 1000);
             }
           });
-      };
-      setTimeout(poll, 1500);
+        };
+        setTimeout(poll, 1000);
+      });
     }).catch(() => {
       // Server lama belum mendukung update otomatis (misalnya masih
       // http.server biasa): muat ulang sekali, bila tetap kuning
@@ -1400,13 +1440,13 @@
       updateBusy = false;
       if (available === true) { applyUpdate(); return; }
       updateBtn.disabled = false;
-      flashUpdateLabel(available === false ? "✓ Terbaru" : "⚠ Gagal cek");
+      flashUpdateLabel(available === false ? "✓ Terbaru" : "⚠ Gagal cek — coba lagi");
     });
   });
 
   checkUpdate();
   setInterval(() => {
-    if (updateBusy || document.hidden) return;
+    if (updateBusy) return;
     checkUpdate();
   }, UPDATE_CHECK_MS);
   // Kembali ke tab ini: cek lagi sekarang juga, jangan menunggu interval.

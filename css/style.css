@@ -252,6 +252,10 @@ body {
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.06); }
 }
+.version-label {
+  font-size: 11px; color: var(--wa-muted); white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
 
 /* ---------- Hapus pesan & percakapan ---------- */
 .bubble .delete-btn {

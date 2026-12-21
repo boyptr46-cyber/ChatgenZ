@@ -33,9 +33,14 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 HOST = "127.0.0.1"
-PORT = 1878
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-REPO_URL = "https://github.com/boyptr46-cyber/ChatgenZ.git"
+PORT = int(os.environ.get("CHATGENZ_PORT") or 1878)
+# Updater dijalankan dari salinan sementara di folder temp agar git bisa
+# menimpa server.py yang sedang berjalan (Windows mengunci file yang
+# dieksekusi); folder aplikasi aslinya diteruskan lewat env ini.
+BASE_DIR = os.environ.get("CHATGENZ_BASE_DIR") or os.path.dirname(os.path.abspath(__file__))
+REPO_URL = os.environ.get("CHATGENZ_REPO_URL") or "https://github.com/boyptr46-cyber/ChatgenZ.git"
+BOOT_ID = "%d-%d" % (int(time.time() * 1000), os.getpid())
+UPDATE_STATUS_FILE = os.path.join(BASE_DIR, "data", "update-status.json")
 LOG_FILE = os.path.join(tempfile.gettempdir(), "chatgenz-update.log")
 IS_WINDOWS = os.name == "nt"
 WA_PORT = 1879
@@ -75,9 +80,10 @@ def port_listening(port=PORT):
 
 
 def run_git(args, timeout=120):
+    """Jalankan git; kembalikan (berhasil, output)."""
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     result = subprocess.run(
-        ["git"] + args,
+        ["git", "-c", "safe.directory=*"] + args,
         cwd=BASE_DIR,
         env=env,
         stdout=subprocess.PIPE,
@@ -86,33 +92,125 @@ def run_git(args, timeout=120):
         timeout=timeout,
         **hidden_kwargs(),
     )
-    log("git %s -> %s\n%s" % (" ".join(args), result.returncode, (result.stdout or "").strip()))
-    return result.returncode == 0
+    out = (result.stdout or "").strip()
+    if result.returncode != 0 or args[0] in ("reset", "init"):
+        log("git %s -> %s\n%s" % (" ".join(args), result.returncode, out))
+    return result.returncode == 0, out
+
+
+def git_head(ref="HEAD"):
+    if not os.path.isdir(os.path.join(BASE_DIR, ".git")) or not shutil.which("git"):
+        return None
+    try:
+        ok, out = run_git(["rev-parse", ref], timeout=15)
+    except Exception:
+        return None
+    return out.splitlines()[0].strip() if ok and out else None
+
+
+_status_lock = threading.Lock()
+_status_cache = {"at": 0.0, "payload": None}
+
+
+def read_last_update():
+    try:
+        with open(UPDATE_STATUS_FILE, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def write_last_update(payload):
+    try:
+        os.makedirs(os.path.dirname(UPDATE_STATUS_FILE), exist_ok=True)
+        with open(UPDATE_STATUS_FILE, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+    except OSError:
+        pass
+
+
+def update_status(force=False):
+    """Bandingkan commit lokal dengan main di GitHub.
+
+    Inilah sumber kebenaran tombol Update: semua file ikut terdeteksi
+    (termasuk server.py dan wa/bridge.js), bukan hanya file tampilan.
+    Fetch di-throttle 10 detik agar polling 15 detik dari halaman
+    tidak membebani jaringan.
+    """
+    now = time.time()
+    with _status_lock:
+        if not force and _status_cache["payload"] and now - _status_cache["at"] < 10:
+            return _status_cache["payload"]
+        local = git_head("HEAD")
+        payload = {
+            "ok": True,
+            "local": local,
+            "localShort": local[:7] if local else None,
+            "remote": None,
+            "remoteShort": None,
+            "updateAvailable": None,
+            "error": None,
+            "bootId": BOOT_ID,
+            "lastUpdate": read_last_update(),
+            "checkedAt": int(now * 1000),
+        }
+        if not shutil.which("git"):
+            payload["ok"] = False
+            payload["error"] = "Git tidak ditemukan di PC ini."
+        elif not os.path.isdir(os.path.join(BASE_DIR, ".git")):
+            # Belum tersambung: update akan menyambungkan + menyelaraskan.
+            payload["updateAvailable"] = True
+            payload["error"] = "Folder belum tersambung ke GitHub."
+        else:
+            try:
+                run_git(["remote", "set-url", "origin", REPO_URL], timeout=15)
+                fetched, out = run_git(["fetch", "origin", "main"], timeout=60)
+                if not fetched:
+                    payload["ok"] = False
+                    payload["error"] = "Gagal menghubungi GitHub: " + (out[-200:] or "fetch gagal")
+                else:
+                    remote = git_head("origin/main")
+                    payload["remote"] = remote
+                    payload["remoteShort"] = remote[:7] if remote else None
+                    payload["updateAvailable"] = bool(remote and remote != local)
+            except Exception as exc:
+                payload["ok"] = False
+                payload["error"] = "Gagal mengecek update: %r" % (exc,)
+        _status_cache["at"] = now
+        _status_cache["payload"] = payload
+        return payload
 
 
 def git_update():
-    """Tarik versi terbaru dari GitHub. True bila berhasil."""
+    """Tarik versi terbaru dari GitHub. Kembalikan (berhasil, pesan)."""
     if not shutil.which("git"):
         log("Git tidak ditemukan, update dilewati.")
-        return False
+        return False, "Git tidak ditemukan di PC ini."
     try:
         if os.path.isdir(os.path.join(BASE_DIR, ".git")):
             run_git(["remote", "set-url", "origin", REPO_URL])
-            if run_git(["pull", "origin", "main"]):
-                return True
-            log("git pull gagal, menyelaraskan paksa ke versi GitHub.")
         else:
             log("Folder belum tersambung ke GitHub, menyambungkan sekarang.")
-            if not run_git(["init"]):
-                return False
-            if not run_git(["remote", "add", "origin", REPO_URL]):
+            ok, out = run_git(["init"])
+            if not ok:
+                return False, out[-300:]
+            if not run_git(["remote", "add", "origin", REPO_URL])[0]:
                 run_git(["remote", "set-url", "origin", REPO_URL])
-        return run_git(["fetch", "origin", "main"]) and run_git(
-            ["reset", "--hard", "origin/main"]
-        )
+        ok, out = run_git(["fetch", "origin", "main"])
+        if not ok:
+            return False, "Gagal menarik dari GitHub: " + out[-300:]
+        # Selaraskan paksa: file lokal yang berubah (mis. package-lock
+        # hasil npm install) tidak boleh menggagalkan update.
+        ok, out = run_git(["reset", "--hard", "origin/main"])
+        if not ok:
+            return False, "Gagal menyelaraskan file: " + out[-300:]
+        local, remote = git_head("HEAD"), git_head("origin/main")
+        if not local or local != remote:
+            return False, "Versi lokal (%s) belum sama dengan GitHub (%s)." % (local, remote)
+        return True, "Terpasang versi %s." % local[:7]
     except Exception as exc:  # jangan sampai server tidak menyala lagi
         log("Update gagal: %r" % (exc,))
-        return False
+        return False, "Update gagal: %r" % (exc,)
 
 
 def start_server_hidden():
@@ -120,6 +218,7 @@ def start_server_hidden():
     subprocess.Popen(
         [exe, os.path.join(BASE_DIR, "server.py")],
         cwd=BASE_DIR,
+        env=dict(os.environ, CHATGENZ_BASE_DIR=BASE_DIR),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -157,6 +256,8 @@ def ensure_wa_deps():
 
 def start_wa_bridge():
     """Nyalakan wa/bridge.js tersembunyi bila belum jalan."""
+    if os.environ.get("CHATGENZ_NO_WA"):
+        return
     if port_listening(WA_PORT):
         return
     node = shutil.which("node")
@@ -253,8 +354,16 @@ def apply_update(old_pid):
                 break
             time.sleep(0.1)
 
-    ok = git_update()
-    log("Update %s, menyalakan server lagi." % ("selesai" if ok else "gagal, lanjut versi lokal"))
+    before = git_head("HEAD")
+    ok, message = git_update()
+    write_last_update({
+        "ok": ok,
+        "message": message,
+        "from": before,
+        "to": git_head("HEAD"),
+        "at": int(time.time() * 1000),
+    })
+    log("Update %s: %s Menyalakan server lagi." % ("selesai" if ok else "gagal", message))
     start_server_hidden()
     for _ in range(50):
         if port_listening():
@@ -269,6 +378,14 @@ class Handler(SimpleHTTPRequestHandler):
 
     def log_message(self, *args):  # diam, server tersembunyi
         pass
+
+    def end_headers(self):
+        # File aplikasi tidak boleh ditahan cache browser: setelah
+        # update, halaman harus benar-benar memuat kode baru.
+        path = self.path.split("?")[0].lower()
+        if path.endswith((".html", ".js", ".css")) or path in ("/", ""):
+            self.send_header("Cache-Control", "no-store")
+        super().end_headers()
 
     def send_json(self, code, payload):
         body = json.dumps(payload).encode("utf-8")
@@ -334,7 +451,17 @@ class Handler(SimpleHTTPRequestHandler):
             self.proxy_wa()
             return
         if self.path.split("?")[0] == "/__chatgenz/ping":
-            self.send_json(200, {"ok": True, "app": "ChatgenZ"})
+            local = git_head("HEAD")
+            self.send_json(200, {
+                "ok": True, "app": "ChatgenZ", "bootId": BOOT_ID,
+                "version": local[:7] if local else None, "commit": local,
+            })
+            return
+        if self.path.split("?")[0] == "/__chatgenz/update-status":
+            if not self._local_ok("X-ChatgenZ-Update"):
+                self.send_json(403, {"ok": False, "error": "forbidden"})
+                return
+            self.send_json(200, update_status())
             return
         super().do_GET()
 
@@ -349,10 +476,17 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json(403, {"ok": False, "error": "forbidden"})
             return
 
-        # Proses updater terpisah: menutup server ini, git update, menyalakan lagi.
+        # Proses updater terpisah dari salinan sementara: menutup server
+        # ini, git update (server.py asli bebas ditimpa), menyalakan lagi.
+        updater = os.path.join(tempfile.gettempdir(), "chatgenz-updater.py")
+        try:
+            shutil.copyfile(os.path.join(BASE_DIR, "server.py"), updater)
+        except OSError:
+            updater = os.path.abspath(__file__)
         subprocess.Popen(
-            [sys.executable, os.path.abspath(__file__), "--apply-update", str(os.getpid())],
+            [sys.executable, updater, "--apply-update", str(os.getpid())],
             cwd=BASE_DIR,
+            env=dict(os.environ, CHATGENZ_BASE_DIR=BASE_DIR),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
