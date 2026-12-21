@@ -34,12 +34,26 @@
   const waAccountsBtn = document.getElementById("waAccountsBtn");
   const waAccountsStatus = document.getElementById("waAccountsStatus");
   const phoneAccessBtn = document.getElementById("phoneAccessBtn");
+  const manageChannelsBtn = document.getElementById("manageChannelsBtn");
+  const aiChatBtn = document.getElementById("aiChatBtn");
+  const aiSettingsBtn = document.getElementById("aiSettingsBtn");
+  const attachBtn = document.getElementById("attachBtn");
+  const fileInput = document.getElementById("fileInput");
+  const voiceBtn = document.getElementById("voiceBtn");
+  const aiDraftBtn = document.getElementById("aiDraftBtn");
+  const quoteBanner = document.getElementById("quoteBanner");
+  const quoteBannerText = document.getElementById("quoteBannerText");
+  const cancelQuoteBtn = document.getElementById("cancelQuoteBtn");
 
   let activeId = null;
   let activeChannel = "all"; // filter saluran: all/whatsapp/instagram/facebook/telegram/email/livechat
   let activeAccount = "all"; // filter akun WhatsApp: all atau id akun
   let omniSeeded = false;
   let editingMsg = null;
+  let quotingMsg = null;
+  const waPresences = new Map(); // accountId:jid -> presence, tidak disimpan
+  let typingTimer = null;
+  let lastTypingSentAt = 0;
   // Percakapan yang dihapus menunggu di sini, bisa dipulihkan satu per satu.
   const deletedChats = [];
 
@@ -161,8 +175,51 @@
       icon: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 4-8 5-8-5V6l8 5 8-5v2z"/></svg>' },
     livechat:  { label: "Live Chat", color: "#7c3aed",
       icon: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 3h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-5 4v-4H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" opacity=".28"/><circle cx="7.5" cy="10.5" r="1.6"/><circle cx="12" cy="10.5" r="1.6"/><circle cx="16.5" cy="10.5" r="1.6"/></svg>' }
+    ,
+    ai:        { label: "AI", color: "#7c3aed",
+      icon: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l1.8 5.2L19 9l-5.2 1.8L12 16l-1.8-5.2L5 9l5.2-1.8L12 2zm7 11l.9 2.6L22.5 16.5l-2.6.9L19 20l-.9-2.6-2.6-.9 2.6-.9L19 13zM5 15l.7 2L7.7 17.7 5.7 18.4 5 20.4l-.7-2-2-.7 2-.7L5 15z"/></svg>' }
   };
-  const CHANNEL_KEYS = Object.keys(CHANNELS);
+  // Saluran yang tampil di rail bisa ditambah/dihapus Noah seperlunya.
+  // Menyembunyikan saluran hanya mengubah tampilan; akun dan chat
+  // WhatsApp tidak pernah ikut terhapus. Pilihan tersimpan lokal.
+  const CHANNELS_KEY = "chatgenz_channels_v1";
+  let visibleChannels = ["whatsapp"];
+  let customChannels = {};
+  function loadChannelPrefs() {
+    try {
+      const data = JSON.parse(localStorage.getItem(CHANNELS_KEY) || "null");
+      if (data && Array.isArray(data.visible)) {
+        visibleChannels = data.visible.filter(k => typeof k === "string");
+      }
+      if (data && data.custom && typeof data.custom === "object") {
+        customChannels = data.custom;
+        Object.entries(customChannels).forEach(([key, def]) => {
+          if (def && def.label) {
+            CHANNELS[key] = {
+              label: String(def.label).slice(0, 40),
+              color: String(def.color || "#607d8b"),
+              emoji: String(def.emoji || "💬").slice(0, 8),
+              icon: ""
+            };
+          }
+        });
+      }
+    } catch (e) { /* pakai bawaan */ }
+    visibleChannels = visibleChannels.filter(k => CHANNELS[k] && k !== "ai");
+    if (!visibleChannels.length) visibleChannels = ["whatsapp"];
+  }
+  function saveChannelPrefs() {
+    try {
+      localStorage.setItem(CHANNELS_KEY, JSON.stringify({
+        visible: visibleChannels, custom: customChannels
+      }));
+    } catch (e) { /* abaikan */ }
+  }
+  loadChannelPrefs();
+  const CHANNEL_KEYS = Object.keys(CHANNELS).filter(k => k !== "ai");
+  function visibleChannelKeys() {
+    return visibleChannels.filter(k => CHANNELS[k]);
+  }
   function channelOf(contact) {
     return CHANNELS[contact && contact.channel] ? contact.channel : "whatsapp";
   }
@@ -171,7 +228,8 @@
     const span = document.createElement("span");
     span.className = className || "channel-icon";
     span.style.background = CHANNELS[key].color;
-    span.innerHTML = CHANNELS[key].icon; // ikon konstan buatan sendiri, bukan teks pengguna
+    if (CHANNELS[key].icon) span.innerHTML = CHANNELS[key].icon;
+    else span.textContent = CHANNELS[key].emoji || "💬";
     span.title = CHANNELS[key].label;
     return span;
   }
@@ -182,7 +240,8 @@
     chip.style.background = CHANNELS[key].color;
     const icon = document.createElement("span");
     icon.className = "channel-chip-icon";
-    icon.innerHTML = CHANNELS[key].icon;
+    if (CHANNELS[key].icon) icon.innerHTML = CHANNELS[key].icon;
+    else icon.textContent = CHANNELS[key].emoji || "💬";
     chip.append(icon, document.createTextNode(CHANNELS[key].short || CHANNELS[key].label));
     return chip;
   }
@@ -193,8 +252,11 @@
   function renderChannelFilters() {
     if (!channelFiltersEl) return;
     channelFiltersEl.innerHTML = "";
+    if (activeChannel !== "all" && !visibleChannelKeys().includes(activeChannel)) {
+      activeChannel = "all";
+    }
     const items = [{ key: "all", label: "Semua saluran" }]
-      .concat(CHANNEL_KEYS.map(k => ({ key: k, label: CHANNELS[k].label })));
+      .concat(visibleChannelKeys().map(k => ({ key: k, label: CHANNELS[k].label })));
     items.forEach(it => {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -212,7 +274,9 @@
       label.className = "channel-filter-label";
       label.textContent = it.label;
       btn.appendChild(label);
-      const count = it.key === "all" ? CONTACTS.length
+      const count = it.key === "all"
+        ? CONTACTS.filter(c => c.aiChat || c.waJid ||
+            visibleChannelKeys().includes(channelOf(c))).length
         : CONTACTS.filter(c => channelOf(c) === it.key).length;
       const countEl = document.createElement("span");
       countEl.className = "channel-filter-count";
@@ -232,7 +296,9 @@
       channelFiltersEl.appendChild(btn);
     });
     if (inboxStats) {
-      const shown = activeChannel === "all" ? CONTACTS
+      const shown = activeChannel === "all"
+        ? CONTACTS.filter(c => c.aiChat || c.waJid ||
+            visibleChannelKeys().includes(channelOf(c)))
         : CONTACTS.filter(c => channelOf(c) === activeChannel);
       const label = activeChannel === "all" ? "Semua saluran" : CHANNELS[activeChannel].label;
       inboxStats.textContent = label + " · " + shown.length + " percakapan · " +
@@ -383,9 +449,43 @@
       if (!c.userAgent) { ensureUA(c); changed = true; }
       else if (!c.uaLabel) { ensureUA(c); changed = true; }
     });
+    ensureAiContact();
     saveData();
   }
 
+
+  // Chat AI khusus seperti Meta AI di WhatsApp Web tampilannya, tetapi
+  // isinya asisten AI pilihan Noah sendiri (kunci API di Pengaturan AI).
+  function ensureAiContact() {
+    let contact = CONTACTS.find(c => c.aiChat) ||
+      deletedChats.find(c => c.aiChat);
+    if (contact) {
+      const di = deletedChats.indexOf(contact);
+      if (di !== -1) { deletedChats.splice(di, 1); CONTACTS.unshift(contact); }
+      contact.channel = "ai";
+      return contact;
+    }
+    contact = {
+      id: "ai-assistant",
+      name: "Chat AI",
+      color: "#7c3aed",
+      status: "Asisten AI · tanya apa saja",
+      channel: "ai",
+      tag: "AI",
+      aiChat: true,
+      unread: 0,
+      messages: [{
+        from: "them",
+        text: "Halo Noah, aku asisten AI di dashboard ini. Tanya apa saja. " +
+          "Kalau kunci AI belum diisi, buka ⚙️ Pengaturan AI di kiri, " +
+          "isi kunci API penyedia AI kamu, lalu simpan.",
+        time: nowTime(), date: "Hari ini", read: true
+      }]
+    };
+    ensureUA(contact);
+    CONTACTS.unshift(contact);
+    return contact;
+  }
   function initials(name) {
     // Nama kontak WhatsApp bisa hanya nomor telepon (tanpa huruf).
     // Dulu itu membuat render daftar chat berhenti di tengah: hitungan
@@ -414,7 +514,10 @@
     if (msg.deleted) return "🚫 Pesan ini telah dihapus";
     if (msg.failed) return "⚠ Gagal terkirim: " + msg.text;
     if (msg.pending) return "🕐 Mengirim: " + msg.text;
-    return (msg.from === "me" ? "✓✓ " : "") + msg.text;
+    const mediaLabel = msg.media && msg.media.label;
+    const body = mediaLabel && (!msg.text || msg.text === mediaLabel)
+      ? mediaLabel : msg.text;
+    return (msg.from === "me" ? "✓✓ " : "") + body;
   }
 
   function renderChatList(filter) {
@@ -422,7 +525,9 @@
     const q = (filter || "").trim().toLowerCase();
     chatList.innerHTML = "";
     const visible = CONTACTS.filter(c =>
-      (activeChannel === "all" || channelOf(c) === activeChannel) &&
+      (activeChannel === "all"
+        ? (c.aiChat || c.waJid || visibleChannelKeys().includes(channelOf(c)))
+        : channelOf(c) === activeChannel) &&
       (activeAccount === "all" || c.waAccountId === activeAccount) &&
       (!q || c.name.toLowerCase().includes(q) ||
       (c.waAccountName || "").toLowerCase().includes(q) ||
@@ -510,6 +615,7 @@
       uaLine.title = contact.userAgent || "";
       metaLine.appendChild(uaLine);
       body.append(top, bottom, metaLine);
+      if (contact.aiChat) delChatBtn.hidden = true;
       item.append(avatarWrap, body, delChatBtn);
       item.addEventListener("click", () => openChat(contact.id));
       item.addEventListener("keydown", e => {
@@ -670,6 +776,7 @@
   function clearChatArea() {
     activeId = null;
     cancelEdit();
+    cancelQuote();
     chatAvatar.textContent = "?";
     chatAvatar.style.background = "";
     chatName.textContent = "Pilih chat";
@@ -708,6 +815,7 @@
     deletedChats.length = 0;
     omniSeeded = true; // data contoh tidak dimunculkan lagi setelah dikosongkan
     activeChannel = "all";
+    ensureAiContact();
     saveData();
     clearChatArea();
     renderChatList(searchInput.value);
@@ -716,11 +824,30 @@
   function bubbleEl(msg, contact) {
     const bubble = document.createElement("div");
     bubble.className = "bubble " + (msg.from === "me" ? "out" : "in") + (msg.deleted ? " deleted" : "");
+    if (!msg.deleted && msg.quoted) {
+      const quote = document.createElement("div");
+      quote.className = "quoted-block";
+      const qName = document.createElement("div");
+      qName.className = "quoted-name";
+      qName.textContent = msg.quoted.fromMe ? "Kamu" : contact.name;
+      const qText = document.createElement("div");
+      qText.className = "quoted-text";
+      qText.textContent = msg.quoted.text || "[Pesan]";
+      quote.append(qName, qText);
+      bubble.appendChild(quote);
+    }
+    if (!msg.deleted && msg.forwarded) {
+      const fwd = document.createElement("div");
+      fwd.className = "forwarded-label";
+      fwd.textContent = "↪ Diteruskan";
+      bubble.appendChild(fwd);
+    }
+    if (!msg.deleted && msg.media) bubble.appendChild(mediaEl(msg));
     const text = document.createElement("span");
     if (msg.deleted) {
       text.className = "deleted-text";
       text.textContent = "🚫 Pesan ini telah dihapus";
-    } else {
+    } else if (!(msg.media && msg.text === msg.media.label)) {
       text.appendChild(linkifiedText(msg.text));
     }
     const meta = document.createElement("span");
@@ -770,6 +897,18 @@
       meta.appendChild(ticks);
     }
     bubble.append(text, meta);
+    if (!msg.deleted && Array.isArray(msg.reactions) && msg.reactions.length) {
+      const reactions = document.createElement("div");
+      reactions.className = "reactions-row";
+      msg.reactions.forEach(r => {
+        const chip = document.createElement("span");
+        chip.className = "reaction-chip";
+        chip.textContent = r.emoji;
+        chip.title = r.fromMe ? "Reaksimu" : "Reaksi " + contact.name;
+        reactions.appendChild(chip);
+      });
+      bubble.appendChild(reactions);
+    }
     if (msg.deleted) {
       const restoreBtn = document.createElement("button");
       restoreBtn.type = "button";
@@ -808,10 +947,92 @@
       });
       bubble.appendChild(delBtn);
     }
+    if (!msg.deleted && contact.waJid && (msg.waId || msg.waMessageId)) {
+      const actions = document.createElement("span");
+      actions.className = "bubble-actions";
+      const mkBtn = (label, title, action) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "bubble-action-btn";
+        btn.textContent = label;
+        btn.title = title;
+        btn.setAttribute("aria-label", title);
+        btn.addEventListener("click", e => { e.stopPropagation(); action(btn); });
+        return btn;
+      };
+      actions.append(
+        mkBtn("↩️", "Balas kutip", () => startQuote(msg, contact)),
+        mkBtn("😊", "Beri reaksi", btn => showReactionPicker(btn, msg, contact)),
+        mkBtn("↪️", "Teruskan", () => showForwardPicker(msg, contact))
+      );
+      bubble.appendChild(actions);
+    }
     return bubble;
   }
 
+  function mediaEl(msg) {
+    const wrap = document.createElement("div");
+    wrap.className = "bubble-media";
+    const media = msg.media || {};
+    const url = typeof media.url === "string" &&
+      media.url.startsWith("/__chatgenz/media/") ? media.url : null;
+    if (media.status === "too-large" || media.status === "failed") {
+      const note = document.createElement("div");
+      note.className = "media-note";
+      note.textContent = (media.label || "[Media]") + " " +
+        (media.error || "Media belum bisa ditampilkan.");
+      wrap.appendChild(note);
+      return wrap;
+    }
+    if (!url) {
+      const note = document.createElement("div");
+      note.className = "media-note";
+      note.textContent = (media.label || "[Media]") + " ⏳ mengunduh…";
+      wrap.appendChild(note);
+      return wrap;
+    }
+    if (media.kind === "image" || media.kind === "sticker") {
+      const img = document.createElement("img");
+      img.src = url;
+      img.alt = media.fileName || "Foto";
+      img.loading = "lazy";
+      img.addEventListener("click", () => window.open(url, "_blank", "noopener"));
+      wrap.appendChild(img);
+    } else if (media.kind === "audio") {
+      const audio = document.createElement("audio");
+      audio.controls = true;
+      audio.preload = "metadata";
+      audio.src = url;
+      wrap.appendChild(audio);
+      if (media.seconds) {
+        const dur = document.createElement("div");
+        dur.className = "media-note";
+        dur.textContent = "🎙️ " + media.seconds + " detik";
+        wrap.appendChild(dur);
+      }
+    } else if (media.kind === "video") {
+      const video = document.createElement("video");
+      video.controls = true;
+      video.preload = "metadata";
+      video.src = url;
+      wrap.appendChild(video);
+    } else {
+      const link = document.createElement("a");
+      link.className = "media-file";
+      link.href = url + "?download=1";
+      link.download = media.fileName || "file";
+      const sizeKb = media.size ? Math.max(1, Math.round(media.size / 1024)) : null;
+      link.textContent = "📄 " + (media.fileName || "Dokumen") +
+        (sizeKb ? " · " + sizeKb + " KB" : "") + " · Unduh";
+      wrap.appendChild(link);
+    }
+    return wrap;
+  }
+
   function renderMessages(contact) {
+    const nearBottom = messagesEl.scrollHeight - messagesEl.scrollTop -
+      messagesEl.clientHeight < 160;
+    const oldScroll = messagesEl.scrollTop;
     messagesEl.innerHTML = "";
     const note = document.createElement("div");
     note.className = "encryption-note";
@@ -840,7 +1061,8 @@
       }
       messagesEl.appendChild(bubbleEl(msg, contact));
     });
-    scrollToBottom();
+    if (nearBottom) scrollToBottom();
+    else messagesEl.scrollTop = oldScroll;
   }
 
   function scrollToBottom() {
@@ -853,6 +1075,7 @@
 
   function openChat(id) {
     cancelEdit();
+    cancelQuote();
     activeId = id;
     const contact = activeContact();
     if (!contact) { clearChatArea(); renderChatList(searchInput.value); return; }
@@ -871,6 +1094,21 @@
       : "Balas via " + channelLabel(contact) + "…";
     sendBtn.style.background = CHANNELS[channelOf(contact)].color;
     ensureUA(contact);
+    renderPresence(contact);
+    if (contact.waJid) {
+      waFetch("/presence/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          accountId: contact.waAccountId,
+          jid: contact.waPeerJid || contact.waJid,
+          selfChat: contact.waSelfChat === true
+        })
+      }).then(data => {
+        mergePresences(data.presences);
+        renderPresence(contact);
+      }).catch(() => { /* presence hanya pelengkap */ });
+    }
     renderInfo(contact);
     chatUA.textContent = "🌐 " + uaLabel(contact);
     chatUA.title = contact.userAgent;
@@ -881,12 +1119,243 @@
     messageInput.focus();
   }
 
+
+  function startQuote(msg, contact) {
+    quotingMsg = msg;
+    if (quoteBanner && quoteBannerText) {
+      quoteBannerText.textContent = "↩ Membalas " +
+        (msg.from === "me" ? "pesanmu" : contact.name) + ": " +
+        String(msg.text || (msg.media && msg.media.label) || "[Pesan]").slice(0, 120);
+      quoteBanner.hidden = false;
+    }
+    messageInput.focus();
+  }
+  function cancelQuote() {
+    quotingMsg = null;
+    if (quoteBanner) quoteBanner.hidden = true;
+  }
+  if (cancelQuoteBtn) cancelQuoteBtn.addEventListener("click", cancelQuote);
+
+  function showReactionPicker(anchorBtn, msg, contact) {
+    const emojis = ["❤️", "👍", "😂", "😮", "😢", "🙏"];
+    showMenu(anchorBtn, emojis.map(emoji => ({
+      label: emoji,
+      action: () => sendReaction(msg, contact, emoji)
+    })).concat([{
+      label: "Hapus reaksi",
+      action: () => sendReaction(msg, contact, "")
+    }]));
+  }
+  function sendReaction(msg, contact, emoji) {
+    waFetch("/react", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        accountId: contact.waAccountId,
+        jid: contact.waPeerJid || contact.waJid,
+        selfChat: contact.waSelfChat === true,
+        messageId: msg.waMessageId || msg.waId,
+        emoji
+      })
+    }).then(data => {
+      if (data.message) mergeWaMessages([data.message], true);
+      if (data.seq) waLastSeq = Math.max(waLastSeq, data.seq);
+    }).catch(err => window.alert("Gagal memberi reaksi:\n" + err.message));
+  }
+
+  function showForwardPicker(msg, contact) {
+    openModal("Teruskan ke…");
+    const intro = document.createElement("div");
+    intro.className = "wa-account-phone";
+    intro.textContent = "Pilih percakapan tujuan di akun WhatsApp " +
+      contact.waAccountName + " yang sama.";
+    modalBody.appendChild(intro);
+    const targets = CONTACTS.filter(c =>
+      c.waJid && c.waAccountId === contact.waAccountId && c.id !== contact.id);
+    if (!targets.length) {
+      const empty = document.createElement("div");
+      empty.className = "trash-empty";
+      empty.textContent = "Belum ada percakapan lain di akun ini untuk diteruskan.";
+      modalBody.appendChild(empty);
+      return;
+    }
+    targets.forEach(target => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-ghost forward-target";
+      btn.textContent = target.name + " · " + target.waAccountName;
+      btn.addEventListener("click", () => {
+        btn.disabled = true;
+        waFetch("/forward", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            accountId: contact.waAccountId,
+            fromJid: contact.waPeerJid || contact.waJid,
+            messageId: msg.waMessageId || msg.waId,
+            toJid: target.waPeerJid || target.waJid,
+            selfChat: target.waSelfChat === true
+          })
+        }).then(data => {
+          if (data.message) mergeWaMessages([data.message], true);
+          if (data.seq) waLastSeq = Math.max(waLastSeq, data.seq);
+          closeModal();
+          openChat(target.id);
+        }).catch(err => {
+          btn.disabled = false;
+          window.alert("Gagal meneruskan:\n" + err.message);
+        });
+      });
+      modalBody.appendChild(btn);
+    });
+  }
+
+  function aiFetch(path, body) {
+    return fetch("__chatgenz/ai" + path, {
+      method: body ? "POST" : "GET",
+      headers: Object.assign({ "X-ChatgenZ-AI": "1" },
+        body ? { "Content-Type": "application/json" } : {}),
+      cache: "no-store",
+      body: body ? JSON.stringify(body) : undefined
+    }).then(r => r.json().catch(() => ({})).then(data => {
+      if (!r.ok || data.ok === false) {
+        throw new Error(data.error || ("HTTP " + r.status));
+      }
+      return data;
+    }));
+  }
+
+  function sendAiMessage(contact, text) {
+    contact.messages.push({
+      from: "me", text, time: nowTime(), date: "Hari ini", read: true,
+      ts: Date.now()
+    });
+    const pending = {
+      from: "them", text: "🤖 Sedang berpikir…", time: nowTime(),
+      date: "Hari ini", read: true, ts: Date.now(), aiPending: true
+    };
+    contact.messages.push(pending);
+    saveData();
+    renderMessages(contact);
+    renderChatList(searchInput.value);
+    const history = contact.messages
+      .filter(m => !m.aiPending && !m.deleted)
+      .slice(-20)
+      .map(m => ({
+        role: m.from === "me" ? "user" : "assistant",
+        content: m.text
+      }));
+    aiFetch("/chat", { messages: history }).then(data => {
+      pending.text = data.reply || "(AI tidak memberi jawaban)";
+      pending.aiPending = false;
+      pending.time = nowTime();
+      pending.ts = Date.now();
+      saveData();
+      renderMessages(contact);
+      renderChatList(searchInput.value);
+    }).catch(err => {
+      pending.text = "⚠ " + err.message;
+      pending.aiPending = false;
+      saveData();
+      renderMessages(contact);
+      renderChatList(searchInput.value);
+    });
+  }
+
+  function fileToBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || "").split(",")[1] || "");
+      reader.onerror = () => reject(new Error("File tidak bisa dibaca."));
+      reader.readAsDataURL(file);
+    });
+  }
+  function mediaKindOf(file) {
+    const type = file.type || "";
+    if (type.startsWith("image/")) return "image";
+    if (type.startsWith("video/")) return "video";
+    if (type.startsWith("audio/")) return "audio";
+    return "document";
+  }
+  async function sendMediaFile(file, opts) {
+    const contact = activeContact();
+    if (!contact || !file) return;
+    if (!contact.waJid) {
+      window.alert("Media hanya bisa dikirim ke chat WhatsApp asli.");
+      return;
+    }
+    if (file.size > 16 * 1024 * 1024) {
+      window.alert("File lebih dari batas 16 MB.");
+      return;
+    }
+    const kind = (opts && opts.kind) || mediaKindOf(file);
+    const labels = { image: "[Foto]", video: "[Video]", audio: "[Pesan suara]", document: "[Dokumen]" };
+    const caption = messageInput.value.trim();
+    messageInput.value = "";
+    const pending = {
+      waId: "pending-" + Date.now() + "-" + Math.random().toString(36).slice(2),
+      from: "me", text: caption || labels[kind], time: nowTime(),
+      date: "Hari ini", ts: Date.now(), read: false, pending: true,
+      media: {
+        kind, label: labels[kind], mime: file.type || "application/octet-stream",
+        fileName: file.name || "file", size: file.size, status: "pending",
+        seconds: opts && opts.seconds, ptt: !!(opts && opts.ptt)
+      },
+      quoted: quotingMsg ? {
+        waId: quotingMsg.waMessageId || quotingMsg.waId,
+        fromMe: quotingMsg.from === "me",
+        text: quotingMsg.text
+      } : null
+    };
+    const quotedId = quotingMsg
+      ? (quotingMsg.waMessageId || quotingMsg.waId) : null;
+    cancelQuote();
+    contact.messages.push(pending);
+    saveData();
+    renderMessages(contact);
+    renderChatList(searchInput.value);
+    try {
+      const dataBase64 = await fileToBase64(file);
+      const data = await waFetch("/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          accountId: contact.waAccountId,
+          jid: contact.waPeerJid || contact.waJid,
+          selfChat: contact.waSelfChat === true,
+          text: caption,
+          quotedId,
+          media: {
+            kind, mime: file.type || "application/octet-stream",
+            fileName: file.name || "file", caption,
+            seconds: opts && opts.seconds,
+            ptt: !!(opts && opts.ptt),
+            dataBase64
+          }
+        })
+      });
+      const idx = contact.messages.indexOf(pending);
+      if (idx !== -1) contact.messages.splice(idx, 1);
+      if (data.message) mergeWaMessages([data.message], true);
+      if (data.seq) waLastSeq = Math.max(waLastSeq, data.seq);
+    } catch (err) {
+      pending.pending = false;
+      pending.failed = true;
+      pending.failReason = err.message;
+      window.alert("Gagal mengirim media:\n" + err.message);
+    }
+    saveData();
+    renderMessages(contact);
+    renderChatList(searchInput.value);
+  }
+
   function sendMessage() {
     const contact = activeContact();
     const text = messageInput.value.trim();
     if (!contact || !text) return;
     messageInput.value = "";
     emojiPicker.hidden = true;
+    if (contact.aiChat) { sendAiMessage(contact, text); return; }
 
     // Mode edit: simpan perubahan ke pesan lama, tandai (diedit).
     if (editingMsg && !contact.waJid) {
@@ -909,8 +1378,16 @@
       const pending = {
         waId: "pending-" + Date.now() + "-" + Math.random().toString(36).slice(2),
         from: "me", text, time: nowTime(), date: "Hari ini",
-        ts: Date.now(), read: false, pending: true
+        ts: Date.now(), read: false, pending: true,
+        quoted: quotingMsg ? {
+          waId: quotingMsg.waMessageId || quotingMsg.waId,
+          fromMe: quotingMsg.from === "me",
+          text: quotingMsg.text
+        } : null
       };
+      const quotedId = quotingMsg
+        ? (quotingMsg.waMessageId || quotingMsg.waId) : null;
+      cancelQuote();
       contact.messages.push(pending);
       saveData();
       renderMessages(contact);
@@ -922,7 +1399,8 @@
           accountId: contact.waAccountId,
           jid: contact.waPeerJid || contact.waJid,
           selfChat: contact.waSelfChat === true,
-          text
+          text,
+          quotedId
         })
       }).then(data => {
         const idx = contact.messages.indexOf(pending);
@@ -1009,7 +1487,7 @@
     channelLabelEl.textContent = "Saluran";
     const channelSelect = document.createElement("select");
     channelSelect.id = "channelSelect";
-    CHANNEL_KEYS.forEach(k => {
+    visibleChannelKeys().forEach(k => {
       const opt = document.createElement("option");
       opt.value = k;
       opt.textContent = CHANNELS[k].label;
@@ -1231,6 +1709,324 @@
       emojiPicker.hidden = true;
     }
   });
+
+
+  // ---------- Composer: lampiran, voice note, Bantu balas AI ----------
+  if (attachBtn && fileInput) {
+    attachBtn.addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files && fileInput.files[0];
+      fileInput.value = "";
+      if (file) sendMediaFile(file);
+    });
+  }
+  let voiceRecorder = null;
+  let voiceChunks = [];
+  let voiceStartedAt = 0;
+  if (voiceBtn) {
+    voiceBtn.addEventListener("click", async () => {
+      const contact = activeContact();
+      if (!contact || !contact.waJid) {
+        window.alert("Voice note hanya untuk chat WhatsApp asli.");
+        return;
+      }
+      if (voiceRecorder && voiceRecorder.state === "recording") {
+        voiceRecorder.stop();
+        return;
+      }
+      if (!navigator.mediaDevices || !window.MediaRecorder) {
+        window.alert("Browser ini tidak mendukung rekam suara.");
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const mime = ["audio/ogg;codecs=opus", "audio/webm;codecs=opus",
+          "audio/webm", "audio/mp4"].find(t =>
+            window.MediaRecorder.isTypeSupported &&
+            window.MediaRecorder.isTypeSupported(t)) || "";
+        voiceRecorder = new MediaRecorder(stream,
+          mime ? { mimeType: mime } : undefined);
+        voiceChunks = [];
+        voiceStartedAt = Date.now();
+        voiceRecorder.addEventListener("dataavailable", e => {
+          if (e.data && e.data.size) voiceChunks.push(e.data);
+        });
+        voiceRecorder.addEventListener("stop", () => {
+          stream.getTracks().forEach(t => t.stop());
+          voiceBtn.textContent = "🎙️";
+          voiceBtn.classList.remove("recording");
+          sendTypingState(contact, "paused");
+          const type = voiceRecorder.mimeType || mime || "audio/webm";
+          const ext = type.includes("ogg") ? "ogg" :
+            type.includes("mp4") ? "m4a" : "webm";
+          const blob = new Blob(voiceChunks, { type });
+          const file = new File([blob], "voice-note." + ext, { type });
+          sendMediaFile(file, {
+            kind: "audio", ptt: true,
+            seconds: Math.max(1, Math.round((Date.now() - voiceStartedAt) / 1000))
+          });
+        });
+        voiceRecorder.start();
+        voiceBtn.textContent = "⏹️";
+        voiceBtn.classList.add("recording");
+        sendTypingState(contact, "recording");
+      } catch (err) {
+        window.alert("Mikrofon tidak bisa dipakai: " + err.message);
+      }
+    });
+  }
+  if (aiDraftBtn) {
+    aiDraftBtn.addEventListener("click", () => {
+      const contact = activeContact();
+      if (!contact || contact.aiChat) {
+        window.alert("Buka chat WhatsApp dulu, lalu tekan Bantu balas.");
+        return;
+      }
+      aiDraftBtn.disabled = true;
+      aiDraftBtn.textContent = "⏳";
+      // Isi chat HANYA dikirim ke AI karena Noah menekan tombol ini.
+      const context = contact.messages
+        .filter(m => !m.deleted && m.text)
+        .slice(-12)
+        .map(m => ({
+          role: m.from === "me" ? "assistant" : "user",
+          content: (m.from === "me" ? "Noah: " : contact.name + ": ") + m.text
+        }));
+      aiFetch("/draft", {
+        messages: context,
+        instruction: messageInput.value.trim()
+      }).then(data => {
+        messageInput.value = data.draft || "";
+        messageInput.focus();
+      }).catch(err => {
+        window.alert(err.message);
+        if (/Kunci AI belum/.test(err.message)) showAiSettings();
+      }).finally(() => {
+        aiDraftBtn.disabled = false;
+        aiDraftBtn.textContent = "🤖";
+      });
+    });
+  }
+  messageInput.addEventListener("input", () => {
+    const contact = activeContact();
+    if (!contact || !contact.waJid) return;
+    const now = Date.now();
+    if (messageInput.value.trim() && now - lastTypingSentAt > 4000) {
+      lastTypingSentAt = now;
+      sendTypingState(contact, "composing");
+    }
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(() => sendTypingState(contact, "paused"), 3500);
+  });
+
+  // ---------- Pengaturan AI & Atur Saluran ----------
+  function showAiSettings() {
+    openModal("⚙️ Pengaturan AI");
+    const intro = document.createElement("div");
+    intro.className = "wa-account-phone";
+    intro.textContent = "Isi kunci API penyedia AI kamu sendiri. Kunci " +
+      "tersimpan lokal di data/ perangkat ini (tidak masuk GitHub, tidak " +
+      "tampil lagi setelah disimpan). Endpoint harus OpenAI-compatible.";
+    modalBody.appendChild(intro);
+    const form = document.createElement("form");
+    form.className = "contact-form";
+    const mkField = (label, type, placeholder) => {
+      const wrap = document.createElement("label");
+      wrap.textContent = label;
+      const input = document.createElement("input");
+      input.type = type;
+      input.placeholder = placeholder;
+      input.autocomplete = "off";
+      wrap.appendChild(input);
+      form.appendChild(wrap);
+      return input;
+    };
+    const baseInput = mkField("Alamat endpoint", "url",
+      "https://api.openai.com/v1");
+    const modelInput = mkField("Model", "text", "gpt-4o-mini");
+    const keyInput = mkField("Kunci API", "password",
+      "Tempel kunci API di sini");
+    const status = document.createElement("div");
+    status.className = "wa-account-phone";
+    status.textContent = "Memuat pengaturan…";
+    form.appendChild(status);
+    const actions = document.createElement("div");
+    actions.className = "form-actions";
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "btn btn-danger";
+    clearBtn.textContent = "Hapus kunci";
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "submit";
+    saveBtn.className = "btn btn-primary";
+    saveBtn.textContent = "Simpan";
+    actions.append(clearBtn, saveBtn);
+    form.appendChild(actions);
+    modalBody.appendChild(form);
+    aiFetch("/settings").then(data => {
+      baseInput.value = data.baseUrl || "";
+      modelInput.value = data.model || "";
+      status.textContent = data.configured
+        ? "✓ Kunci AI sudah tersimpan. Kosongkan kolom kunci bila tidak diganti."
+        : "Kunci AI belum diisi.";
+      keyInput.placeholder = data.configured
+        ? "•••••••• (sudah tersimpan)" : "Tempel kunci API di sini";
+    }).catch(err => { status.textContent = "⚠ " + err.message; });
+    form.addEventListener("submit", e => {
+      e.preventDefault();
+      saveBtn.disabled = true;
+      aiFetch("/settings", {
+        baseUrl: baseInput.value.trim(),
+        model: modelInput.value.trim(),
+        apiKey: keyInput.value.trim()
+      }).then(data => {
+        keyInput.value = "";
+        status.textContent = data.configured
+          ? "✓ Tersimpan. Chat AI dan Bantu balas siap dipakai."
+          : "Tersimpan, tetapi kunci masih kosong.";
+      }).catch(err => { status.textContent = "⚠ " + err.message; })
+        .finally(() => { saveBtn.disabled = false; });
+    });
+    clearBtn.addEventListener("click", () => {
+      if (!window.confirm("Hapus kunci AI tersimpan?")) return;
+      aiFetch("/settings", {
+        baseUrl: baseInput.value.trim(),
+        model: modelInput.value.trim(),
+        apiKey: "", clearKey: true
+      }).then(() => {
+        keyInput.value = "";
+        status.textContent = "Kunci AI dihapus.";
+      }).catch(err => { status.textContent = "⚠ " + err.message; });
+    });
+  }
+  if (aiSettingsBtn) aiSettingsBtn.addEventListener("click", showAiSettings);
+  if (aiChatBtn) aiChatBtn.addEventListener("click", () => {
+    const contact = ensureAiContact();
+    activeChannel = "all";
+    activeAccount = "all";
+    saveData();
+    renderChatList(searchInput.value);
+    openChat(contact.id);
+  });
+
+  function showManageChannels() {
+    openModal("⚙️ Atur Saluran");
+    const intro = document.createElement("div");
+    intro.className = "wa-account-phone";
+    intro.textContent = "Pilih saluran yang tampil di kiri. Saluran yang " +
+      "dihapus dari tampilan tidak menghapus akun atau chat apa pun; " +
+      "centang lagi untuk menampilkannya kembali.";
+    modalBody.appendChild(intro);
+    const list = document.createElement("div");
+    list.className = "channel-manage-list";
+    modalBody.appendChild(list);
+    const renderList = () => {
+      list.innerHTML = "";
+      Object.keys(CHANNELS).filter(k => k !== "ai").forEach(key => {
+        const row = document.createElement("label");
+        row.className = "channel-manage-row";
+        const check = document.createElement("input");
+        check.type = "checkbox";
+        check.checked = visibleChannels.includes(key);
+        check.addEventListener("change", () => {
+          if (check.checked) {
+            if (!visibleChannels.includes(key)) visibleChannels.push(key);
+          } else {
+            visibleChannels = visibleChannels.filter(k => k !== key);
+            if (!visibleChannels.length) visibleChannels = ["whatsapp"];
+            if (activeChannel === key) activeChannel = "all";
+          }
+          saveChannelPrefs();
+          renderList();
+          renderChatList(searchInput.value);
+        });
+        const icon = channelIconEl(key);
+        const label = document.createElement("span");
+        label.textContent = CHANNELS[key].label;
+        row.append(check, icon, label);
+        if (customChannels[key]) {
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "btn btn-danger";
+          del.textContent = "Hapus";
+          del.addEventListener("click", e => {
+            e.preventDefault();
+            const used = CONTACTS.concat(deletedChats)
+              .some(c => channelOf(c) === key);
+            if (used) {
+              visibleChannels = visibleChannels.filter(k => k !== key);
+              if (!visibleChannels.length) visibleChannels = ["whatsapp"];
+              saveChannelPrefs();
+              window.alert("Saluran ini masih punya chat, jadi hanya " +
+                "disembunyikan dari tampilan, datanya tidak dihapus.");
+            } else {
+              delete customChannels[key];
+              delete CHANNELS[key];
+              visibleChannels = visibleChannels.filter(k => k !== key);
+              if (!visibleChannels.length) visibleChannels = ["whatsapp"];
+              saveChannelPrefs();
+            }
+            renderList();
+            renderChatList(searchInput.value);
+          });
+          row.appendChild(del);
+        }
+        list.appendChild(row);
+      });
+    };
+    renderList();
+    const form = document.createElement("form");
+    form.className = "contact-form";
+    const title = document.createElement("div");
+    title.className = "contact-info-ua-title";
+    title.textContent = "＋ Tambah saluran lain";
+    const nameLabel = document.createElement("label");
+    nameLabel.textContent = "Nama saluran";
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.placeholder = "Contoh: TikTok Shop";
+    nameInput.maxLength = 40;
+    nameInput.required = true;
+    nameLabel.appendChild(nameInput);
+    const emojiLabel = document.createElement("label");
+    emojiLabel.textContent = "Emoji ikon";
+    const emojiInput = document.createElement("input");
+    emojiInput.type = "text";
+    emojiInput.placeholder = "🛍️";
+    emojiInput.maxLength = 8;
+    emojiLabel.appendChild(emojiInput);
+    const addBtn = document.createElement("button");
+    addBtn.type = "submit";
+    addBtn.className = "btn btn-primary";
+    addBtn.textContent = "＋ Tambah saluran";
+    form.append(title, nameLabel, emojiLabel, addBtn);
+    form.addEventListener("submit", e => {
+      e.preventDefault();
+      const label = nameInput.value.trim();
+      if (!label) return;
+      const key = "custom-" + label.toLowerCase()
+        .normalize("NFKD").replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "").slice(0, 30) + "-" +
+        Date.now().toString(36);
+      customChannels[key] = {
+        label, emoji: emojiInput.value.trim() || "💬", color: "#607d8b"
+      };
+      CHANNELS[key] = {
+        label, emoji: customChannels[key].emoji,
+        color: "#607d8b", icon: ""
+      };
+      visibleChannels.push(key);
+      saveChannelPrefs();
+      nameInput.value = "";
+      emojiInput.value = "";
+      renderList();
+      renderChatList(searchInput.value);
+    });
+    modalBody.appendChild(form);
+  }
+  if (manageChannelsBtn) {
+    manageChannelsBtn.addEventListener("click", showManageChannels);
+  }
 
   // ---------- Menu dropdown (reset & hapus percakapan) ----------
   let openMenu = null;
@@ -1614,6 +2410,65 @@
     return [contact.waJid, contact.waPeerJid, ...(contact.waAliases || [])]
       .map(normalizeWaJid).filter(Boolean);
   }
+
+  function mergePresences(list) {
+    (list || []).forEach(item => {
+      if (!item || !item.accountId || !item.jid) return;
+      waPresences.set(item.accountId + ":" + normalizeWaJid(item.jid), item);
+    });
+  }
+  function presenceOf(contact) {
+    if (!contact || !contact.waJid) return null;
+    const aliases = [contact.waPeerJid, contact.waJid, ...(contact.waAliases || [])]
+      .map(normalizeWaJid).filter(Boolean);
+    for (const alias of aliases) {
+      const found = waPresences.get(contact.waAccountId + ":" + alias);
+      if (found) return found;
+    }
+    return null;
+  }
+  function renderPresence(contact) {
+    if (!contact || contact.id !== activeId) return;
+    if (contact.aiChat) {
+      chatStatus.textContent = "Asisten AI · tanya apa saja";
+      return;
+    }
+    const presence = presenceOf(contact);
+    if (!presence) {
+      chatStatus.textContent = contact.status || "";
+      return;
+    }
+    const fresh = Date.now() - (presence.updatedAt || 0) < 15000;
+    if (presence.status === "composing" && fresh) {
+      chatStatus.textContent = "sedang mengetik…";
+    } else if (presence.status === "recording" && fresh) {
+      chatStatus.textContent = "sedang merekam suara…";
+    } else if (presence.status === "available") {
+      chatStatus.textContent = "online";
+    } else if (presence.lastSeen) {
+      const d = new Date(presence.lastSeen);
+      chatStatus.textContent = "terakhir dilihat " +
+        waDateLabel(presence.lastSeen).toLowerCase() + " " +
+        String(d.getHours()).padStart(2, "0") + "." +
+        String(d.getMinutes()).padStart(2, "0");
+    } else {
+      chatStatus.textContent = contact.status || "";
+    }
+  }
+  function sendTypingState(contact, state) {
+    if (!contact || !contact.waJid) return;
+    waFetch("/presence/typing", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        accountId: contact.waAccountId,
+        jid: contact.waPeerJid || contact.waJid,
+        selfChat: contact.waSelfChat === true,
+        state
+      })
+    }).catch(() => { /* mengetik hanya pelengkap */ });
+  }
+
   function mergeWaMessages(messages, isOwnSend, baselineSeq, initialLoad) {
     let changed = false;
     let activeChanged = false;
@@ -1768,6 +2623,13 @@
               existing.date = waDateLabel(m.timestamp);
               touched = true;
             }
+            ["media", "quoted", "reactions", "forwarded"].forEach(field => {
+              if (m[field] !== undefined &&
+                  JSON.stringify(m[field]) !== JSON.stringify(existing[field])) {
+                existing[field] = m[field];
+                touched = true;
+              }
+            });
             if (m.deliveryStatus && existing.deliveryStatus !== m.deliveryStatus) {
               existing.deliveryStatus = m.deliveryStatus;
               existing.read = m.deliveryStatus === "read";
@@ -1796,7 +2658,11 @@
             deliveryStatus: m.deliveryStatus || null,
             failed: m.deliveryStatus === "failed",
             failReason: m.deliveryStatus === "failed"
-              ? "WhatsApp melaporkan pesan gagal terkirim." : undefined
+              ? "WhatsApp melaporkan pesan gagal terkirim." : undefined,
+            media: m.media || null,
+            quoted: m.quoted || null,
+            reactions: m.reactions || [],
+            forwarded: !!m.forwarded
           });
           contact.messages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
           changed = true;
@@ -1890,9 +2756,12 @@
         const bootChanged = !!(data.bootId && waBootId && data.bootId !== waBootId);
         if (data.bootId) waBootId = data.bootId;
         if (first) waBaselineSeq = data.seq || 0;
+        mergePresences(data.presences);
         if (data.messages && data.messages.length) {
           mergeWaMessages(data.messages, false, waBaselineSeq, first);
         }
+        const active = activeContact();
+        if (active) renderPresence(active);
         if (data.reset || (typeof data.seq === "number" && data.seq < waLastSeq)) {
           // Seq server mundur: terima seq baru apa adanya. Math.max
           // lama membuat polling menunggu seq yang tak tercapai dan

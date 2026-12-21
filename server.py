@@ -25,6 +25,7 @@ File statis hanya index/css/js; folder data/ (sesi WhatsApp) dan file
 server tidak pernah disajikan.
 """
 
+import base64
 import hashlib
 import hmac
 import ipaddress
@@ -63,6 +64,11 @@ WA_PORT = 1879
 WA_BRIDGE = os.path.join(BASE_DIR, "wa", "bridge.js")
 WA_PID_FILE = os.path.join(BASE_DIR, "data", "wa-bridge.pid")
 PIN_FILE = os.path.join(BASE_DIR, "data", "dashboard-pin.json")
+MEDIA_DIR = os.path.join(BASE_DIR, "data", "wa-media")
+AI_SETTINGS_FILE = os.path.join(BASE_DIR, "data", "ai-settings.json")
+MAX_PROXY_BODY = 24 * 1024 * 1024
+AI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
+AI_DEFAULT_MODEL = "gpt-4o-mini"
 SESSION_COOKIE = "chatgenz_session"
 SESSION_MAX_AGE = 30 * 24 * 3600  # sesi HP persisten 30 hari
 
@@ -353,6 +359,126 @@ document.getElementById("err").textContent=d.error||"PIN salah.";
 });
 </script></body></html>"""
 
+
+
+
+# ---------- Pengaturan AI lokal ----------
+# Kunci API dimasukkan Noah sendiri lewat panel dashboard dan hanya
+# tersimpan di data/ai-settings.json (gitignore). Kunci TIDAK PERNAH
+# dikembalikan ke browser; panel hanya melihat status terisi/tidak.
+# Panggilan ke penyedia AI dilakukan server ini (OpenAI-compatible),
+# jadi kunci tidak ada di localStorage dan tidak kena CORS.
+_ai_lock = threading.Lock()
+
+
+def ai_settings():
+    try:
+        with open(AI_SETTINGS_FILE, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            return {
+                "baseUrl": str(data.get("baseUrl") or AI_DEFAULT_BASE_URL),
+                "model": str(data.get("model") or AI_DEFAULT_MODEL),
+                "apiKey": str(data.get("apiKey") or ""),
+            }
+    except (OSError, ValueError):
+        pass
+    return {"baseUrl": AI_DEFAULT_BASE_URL, "model": AI_DEFAULT_MODEL, "apiKey": ""}
+
+
+def ai_public_settings():
+    data = ai_settings()
+    return {
+        "ok": True,
+        "configured": bool(data["apiKey"]),
+        "baseUrl": data["baseUrl"],
+        "model": data["model"],
+    }
+
+
+def save_ai_settings(base_url, model, api_key, clear_key=False):
+    base_url = (base_url or AI_DEFAULT_BASE_URL).strip().rstrip("/")
+    parsed = urllib.parse.urlparse(base_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("Alamat endpoint AI harus diawali http:// atau https://")
+    if parsed.username or parsed.password:
+        raise ValueError("Jangan taruh kunci di alamat endpoint; isi kolom kunci API.")
+    model = (model or AI_DEFAULT_MODEL).strip()[:120]
+    if not model:
+        raise ValueError("Model AI wajib diisi.")
+    with _ai_lock:
+        current = ai_settings()
+        key = "" if clear_key else (api_key.strip() if api_key else current["apiKey"])
+        data = {"baseUrl": base_url, "model": model, "apiKey": key}
+        os.makedirs(os.path.dirname(AI_SETTINGS_FILE), exist_ok=True)
+        tmp = AI_SETTINGS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, AI_SETTINGS_FILE)
+    return ai_public_settings()
+
+
+def ai_chat(messages, system_prompt=None):
+    """Panggil endpoint OpenAI-compatible /chat/completions."""
+    data = ai_settings()
+    if not data["apiKey"]:
+        raise ValueError(
+            "Kunci AI belum diisi. Buka Pengaturan AI di dashboard, "
+            "isi kunci API penyedia AI kamu, lalu coba lagi.")
+    clean = []
+    total = 0
+    for item in (messages or [])[-24:]:
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role") if item.get("role") in ("user", "assistant") else "user"
+        content = str(item.get("content") or "").strip()[:8000]
+        if not content:
+            continue
+        total += len(content)
+        if total > 60000:
+            break
+        clean.append({"role": role, "content": content})
+    if not clean:
+        raise ValueError("Pesan AI kosong.")
+    payload_messages = []
+    if system_prompt:
+        payload_messages.append({"role": "system", "content": system_prompt})
+    payload_messages.extend(clean)
+    body = json.dumps({
+        "model": data["model"],
+        "messages": payload_messages,
+        "temperature": 0.7,
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        data["baseUrl"].rstrip("/") + "/chat/completions",
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + data["apiKey"],
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", "replace")[:300]
+        except Exception:
+            pass
+        raise ValueError("Penyedia AI menolak (HTTP %d). %s" % (exc.code, detail))
+    except Exception as exc:
+        raise ValueError("Tidak bisa menghubungi penyedia AI: %s" % exc)
+    try:
+        reply = payload["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        raise ValueError("Jawaban penyedia AI tidak dikenali.")
+    return str(reply).strip()
 
 def hidden_kwargs():
     """Kwargs subprocess agar proses anak tidak memunculkan jendela CMD."""
@@ -804,6 +930,10 @@ class Handler(SimpleHTTPRequestHandler):
         body = None
         if self.command == "POST":
             length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_PROXY_BODY:
+                self.send_json(413, {"ok": False,
+                                     "error": "File lebih dari batas 16 MB."})
+                return
             body = self.rfile.read(length) if length else b"{}"
         req = urllib.request.Request(
             "http://%s:%d%s" % (HOST, WA_PORT, rest),
@@ -812,7 +942,7 @@ class Handler(SimpleHTTPRequestHandler):
             headers={"Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=120) as resp:
                 payload = resp.read()
                 code = resp.status
         except urllib.error.HTTPError as exc:
@@ -833,10 +963,128 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
+
+    def _read_json_body(self, limit=200000):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > limit:
+            raise ValueError("Permintaan terlalu besar.")
+        raw = self.rfile.read(length) if length else b"{}"
+        return json.loads(raw or b"{}")
+
+    def _serve_media(self, path):
+        # Media WhatsApp lokal: hanya loopback/sesi PIN. Nama file
+        # dibuat bridge dari hash; traversal ditolak keras.
+        if not self._authorized():
+            self.send_json(401, {"ok": False, "error": "PIN diperlukan"})
+            return
+        name = urllib.parse.unquote(path[len("/__chatgenz/media/"):])
+        if not name or "/" in name or "\\" in name or name in (".", ".."):
+            self.send_json(404, {"ok": False, "error": "not found"})
+            return
+        full = os.path.join(MEDIA_DIR, name)
+        if os.path.dirname(os.path.abspath(full)) != os.path.abspath(MEDIA_DIR) \
+                or not os.path.isfile(full):
+            self.send_json(404, {"ok": False, "error": "not found"})
+            return
+        ext = os.path.splitext(name)[1].lower()
+        types = {
+            ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+            ".webp": "image/webp", ".gif": "image/gif", ".mp4": "video/mp4",
+            ".webm": "video/webm", ".ogg": "audio/ogg", ".mp3": "audio/mpeg",
+            ".m4a": "audio/mp4", ".wav": "audio/wav", ".pdf": "application/pdf",
+        }
+        size = os.path.getsize(full)
+        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        download = (query.get("download") or [""])[0] == "1"
+        start, end = 0, size - 1
+        range_header = self.headers.get("Range") or ""
+        if range_header.startswith("bytes=") and size:
+            try:
+                first, _, last = range_header[6:].partition("-")
+                start = int(first) if first else 0
+                end = int(last) if last else size - 1
+                end = min(end, size - 1)
+                if start < 0 or start > end:
+                    raise ValueError
+            except ValueError:
+                self.send_json(416, {"ok": False, "error": "range tidak valid"})
+                return
+            self.send_response(206)
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+        else:
+            self.send_response(200)
+        self.send_header("Content-Type", types.get(ext, "application/octet-stream"))
+        self.send_header("Content-Length", str(end - start + 1 if size else 0))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "private, no-store")
+        self.send_header(
+            "Content-Disposition",
+            '%s; filename="%s"' % ("attachment" if download else "inline", name))
+        self.end_headers()
+        with open(full, "rb") as fh:
+            fh.seek(start)
+            remaining = end - start + 1
+            while remaining > 0:
+                chunk = fh.read(min(65536, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
+
+    def _handle_ai(self, path):
+        if not self._local_ok("X-ChatgenZ-AI"):
+            self.send_json(403, {"ok": False, "error": "forbidden"})
+            return
+        try:
+            if self.command == "GET" and path == "/__chatgenz/ai/settings":
+                self.send_json(200, ai_public_settings())
+                return
+            body = self._read_json_body()
+            if path == "/__chatgenz/ai/settings":
+                result = save_ai_settings(
+                    str(body.get("baseUrl") or ""),
+                    str(body.get("model") or ""),
+                    str(body.get("apiKey") or ""),
+                    clear_key=body.get("clearKey") is True)
+                self.send_json(200, result)
+                return
+            if path == "/__chatgenz/ai/chat":
+                reply = ai_chat(
+                    body.get("messages") or [],
+                    "Kamu asisten AI di dashboard ChatgenZ milik Noah. "
+                    "Jawab dalam bahasa Indonesia yang lugas dan membantu, "
+                    "kecuali Noah memakai bahasa lain.")
+                self.send_json(200, {"ok": True, "reply": reply})
+                return
+            if path == "/__chatgenz/ai/draft":
+                # Hanya dipanggil saat Noah menekan Bantu balas; isi
+                # chat tidak pernah dikirim ke AI tanpa tombol itu.
+                context = body.get("messages") or []
+                instruction = str(body.get("instruction") or "").strip()[:500]
+                prompt = (
+                    "Susun SATU draf balasan WhatsApp untuk Noah. "
+                    "Tulis hanya teks balasannya, tanpa pembuka/penutup "
+                    "tambahan, nada wajar seperti manusia, bahasa mengikuti "
+                    "lawan bicara. Jangan mengaku sudah mengirim apa pun.")
+                if instruction:
+                    prompt += " Arahan Noah: " + instruction
+                reply = ai_chat(context, prompt)
+                self.send_json(200, {"ok": True, "draft": reply})
+                return
+            self.send_json(404, {"ok": False, "error": "not found"})
+        except ValueError as exc:
+            self.send_json(400, {"ok": False, "error": str(exc)})
+
     def do_GET(self):
         path = self.path.split("?")[0]
         if path.startswith("/__chatgenz/wa/"):
             self.proxy_wa()
+            return
+        if path.startswith("/__chatgenz/media/"):
+            self._serve_media(path)
+            return
+        if path.startswith("/__chatgenz/ai/"):
+            self._handle_ai(path)
             return
         if path == "/__chatgenz/ping":
             if not self._authorized():
@@ -924,6 +1172,9 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if path.startswith("/__chatgenz/wa/"):
             self.proxy_wa()
+            return
+        if path.startswith("/__chatgenz/ai/"):
+            self._handle_ai(path)
             return
         if path != "/__chatgenz/update":
             self.send_json(404, {"ok": False, "error": "not found"})

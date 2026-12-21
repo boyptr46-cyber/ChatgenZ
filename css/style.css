@@ -622,3 +622,41 @@ body { background: linear-gradient(135deg, #0b2536 0, #0e3a4d 220px, #dfe7ee 220
 @media (max-width: 900px) {
   .phone-access-btn { width: auto; margin-top: 0; white-space: nowrap; }
 }
+
+
+/* Tahap media/interaksi/status/AI/saluran */
+.rail-section-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.rail-manage-btn { border: 0; background: transparent; color: #aebac1; cursor: pointer; font-size: 12px; font-weight: 700; }
+.ai-chat-btn, .ai-settings-btn { width: 100%; margin-top: 8px; padding: 10px; border: 0; border-radius: 10px; cursor: pointer; font-weight: 800; }
+.ai-chat-btn { background: #7c3aed; color: #fff; }
+.ai-settings-btn { background: #202c33; color: #e9edef; }
+.quote-banner { display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: #f0f2f5; border-top: 1px solid #d1d7db; font-size: 13px; }
+.quote-banner[hidden] { display: none; }
+.quote-banner-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quote-banner button { border: 0; background: transparent; cursor: pointer; font-weight: 700; }
+.composer .recording { background: #f15c6d; color: #fff; border-radius: 50%; }
+.bubble { position: relative; }
+.bubble-media { margin-bottom: 6px; }
+.bubble-media img, .bubble-media video { display: block; max-width: min(320px, 72vw); max-height: 360px; border-radius: 8px; cursor: pointer; }
+.bubble-media audio { display: block; width: min(280px, 70vw); }
+.media-file { display: inline-block; padding: 10px 12px; border-radius: 8px; background: rgba(0,0,0,.06); font-weight: 700; }
+.media-note { font-size: 13px; color: #54656f; padding: 4px 0; }
+.quoted-block { border-left: 4px solid #25d366; background: rgba(0,0,0,.06); border-radius: 6px; padding: 6px 8px; margin-bottom: 6px; max-width: 420px; }
+.quoted-name { font-size: 12px; font-weight: 800; color: #008069; }
+.quoted-text { font-size: 13px; color: #3b4a54; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.forwarded-label { font-size: 12px; font-style: italic; color: #667781; margin-bottom: 4px; }
+.reactions-row { display: flex; gap: 4px; margin-top: 4px; }
+.reaction-chip { background: #fff; border: 1px solid #d1d7db; border-radius: 999px; padding: 1px 7px; font-size: 14px; box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.bubble-actions { position: absolute; top: -14px; right: 6px; display: flex; gap: 2px; opacity: 0; transition: opacity .15s; }
+.bubble:hover .bubble-actions, .bubble:focus-within .bubble-actions { opacity: 1; }
+@media (hover: none) { .bubble-actions { opacity: .8; } }
+.bubble-action-btn { border: 1px solid #d1d7db; background: #fff; border-radius: 999px; width: 28px; height: 28px; cursor: pointer; font-size: 13px; }
+.forward-target { display: block; width: 100%; text-align: left; margin-top: 8px; }
+.channel-manage-list { display: grid; gap: 8px; margin: 12px 0 18px; }
+.channel-manage-row { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid #e9edef; border-radius: 10px; cursor: pointer; }
+.channel-manage-row span { flex: 1; font-weight: 700; }
+@media (max-width: 900px) {
+  .ai-chat-btn, .ai-settings-btn { width: auto; margin-top: 0; white-space: nowrap; }
+  .composer { gap: 2px; }
+  .composer .icon-btn { padding: 6px; }
+}

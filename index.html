@@ -35,12 +35,16 @@ document.write('<link rel="stylesheet" href="css/style.css' + chatgenzQ + '">');
         <div class="rail-brand-sub">Omnichannel</div>
       </div>
     </div>
-    <div class="rail-section-label">Saluran</div>
+    <div class="rail-section-label">Saluran
+      <button type="button" class="rail-manage-btn" id="manageChannelsBtn" title="Tambah/hapus saluran dari tampilan">⚙️ Atur</button>
+    </div>
     <nav class="channel-filters" id="channelFilters" aria-label="Filter per saluran"></nav>
     <div class="rail-section-label">Akun WhatsApp</div>
     <nav class="channel-filters" id="accountFilters" aria-label="Filter per akun WhatsApp"></nav>
     <button type="button" class="wa-accounts-btn" id="waAccountsBtn">📱 Akun WhatsApp <span class="wa-accounts-status" id="waAccountsStatus"></span></button>
     <button type="button" class="phone-access-btn" id="phoneAccessBtn">📱 Buka di HP (QR)</button>
+    <button type="button" class="ai-chat-btn" id="aiChatBtn">🤖 Chat AI</button>
+    <button type="button" class="ai-settings-btn" id="aiSettingsBtn">⚙️ Pengaturan AI</button>
     <div class="rail-demo-note">
       📱 <strong>WhatsApp akun asli</strong> lewat panel Akun WhatsApp (scan QR).<br>
       Saluran lain masih tampilan contoh, belum tersambung akun asli.
@@ -98,12 +102,20 @@ document.write('<link rel="stylesheet" href="css/style.css' + chatgenzQ + '">');
 
     <section class="messages" id="messages" aria-live="polite"></section>
 
+    <div class="quote-banner" id="quoteBanner" hidden>
+      <span class="quote-banner-text" id="quoteBannerText"></span>
+      <button type="button" id="cancelQuoteBtn" aria-label="Batal balas kutip">✕ Batal</button>
+    </div>
     <div class="edit-banner" id="editBanner" hidden>
       <span>✏️ Mengedit pesan</span>
       <button type="button" id="cancelEditBtn" aria-label="Batal edit">✕ Batal</button>
     </div>
     <footer class="composer">
       <button class="icon-btn" id="emojiBtn" title="Emoji" aria-label="Emoji">😊</button>
+      <button class="icon-btn" id="attachBtn" title="Kirim gambar/file (maks 16 MB)" aria-label="Lampirkan file">📎</button>
+      <input type="file" id="fileInput" hidden>
+      <button class="icon-btn" id="voiceBtn" title="Rekam voice note" aria-label="Rekam voice note">🎙️</button>
+      <button class="icon-btn ai-draft-btn" id="aiDraftBtn" title="Bantu balas dengan AI (draf, kamu periksa dulu)" aria-label="Bantu balas dengan AI">🤖</button>
       <input type="text" id="messageInput" placeholder="Ketik pesan" autocomplete="off">
       <button class="send-btn" id="sendBtn" title="Kirim" aria-label="Kirim pesan">➤</button>
     </footer>

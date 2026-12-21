@@ -125,3 +125,12 @@ run-termux.sh   # update GitHub lalu jalankan server+bridge di latar, localhost:
 stop-termux.sh  # hentikan ChatgenZ di Termux, sesi WhatsApp tidak dihapus
 data/           # sesi login WhatsApp + riwayat chat lokal (di-gitignore, jangan di-push)
 ```
+
+### Fitur seperti WhatsApp Web (bertahap)
+
+- **Media**: kirim gambar, video, file/dokumen, dan voice note dari tombol 📎/🎙️ di composer; media masuk tampil di bubble (gambar bisa diklik, suara/video bisa diputar, dokumen bisa diunduh). Batas jelas **16 MB** per file. Media tersimpan lokal di `data/wa-media/` (di-gitignore) dan hanya disajikan server untuk PC ini sendiri atau HP yang sudah masuk PIN; media lebih besar dari 16 MB ditandai dan dibuka di WhatsApp HP.
+- **Interaksi**: tombol pada bubble WhatsApp untuk **balas kutip** ↩️, **reaksi emoji** 😊, dan **teruskan** ↪️ ke percakapan lain di akun WhatsApp yang sama. Reaksi masuk menempel di pesan target, bukan bubble baru.
+- **Status**: header chat menampilkan online, terakhir dilihat, dan sedang mengetik/merekam bila WhatsApp membagikannya (privasi lawan bicara bisa menyembunyikannya). Saat Noah mengetik balasan, status mengetik dikirim sewajarnya.
+- **Chat AI**: tombol **🤖 Chat AI** membuka chat asisten seperti Meta AI tampilannya, tetapi isinya AI pilihan Noah sendiri, bukan Meta AI. Tombol **🤖 Bantu balas** di composer menyusun draf dari percakapan yang dibuka; draf hanya mengisi kotak teks dan Noah memeriksa lalu mengirim sendiri. Isi chat hanya dikirim ke AI saat tombol itu ditekan.
+- **Pengaturan AI**: tombol **⚙️ Pengaturan AI** untuk mengisi alamat endpoint OpenAI-compatible, model, dan kunci API milik Noah sendiri. Kunci tersimpan lokal di `data/ai-settings.json` (di-gitignore), tidak masuk GitHub, dan tidak pernah ditampilkan kembali setelah disimpan. Bawaan endpoint `https://api.openai.com/v1` dan model `gpt-4o-mini`; endpoint/model bisa diganti penyedia lain yang OpenAI-compatible.
+- **Atur Saluran**: tombol **⚙️ Atur** di samping label Saluran untuk menambah/menghapus saluran dari rail kiri seperlunya, termasuk menambah saluran lain dengan nama dan emoji sendiri. Pengaturan tersimpan lokal di browser. Menghapus saluran dari tampilan tidak menghapus akun atau chat; centang lagi untuk menampilkannya kembali. Bawaan yang tampil hanya WhatsApp agar rail tidak penuh saluran contoh yang tidak dipakai.

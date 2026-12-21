@@ -20,7 +20,7 @@ const path = require("path");
 
 const HOST = "127.0.0.1";
 const PORT = 1879;
-const BRIDGE_VERSION = 7;
+const BRIDGE_VERSION = 8;
 const BRIDGE_BOOT_ID = Date.now().toString(36) + "-" +
   Math.random().toString(36).slice(2, 10);
 const SEND_TIMEOUT_MS = 30000; // batas menunggu konfirmasi server WA
@@ -34,6 +34,9 @@ const ACCOUNTS_FILE = path.join(DATA_DIR, "wa-accounts.json");
 const LOG_FILE = path.join(DATA_DIR, "wa-bridge.log");
 const RAW_FILE = path.join(DATA_DIR, "wa-raw.json");
 const MANUAL_FILE = path.join(DATA_DIR, "wa-manual.json");
+const MEDIA_DIR = path.join(DATA_DIR, "wa-media");
+const MAX_MEDIA_BYTES = 16 * 1024 * 1024; // batas jelas dashboard: 16 MB
+const MAX_BODY_BYTES = 24 * 1024 * 1024; // base64 media 16 MB + metadata
 const MAX_RAW = 1000;
 const MAX_HISTORY = 5000;
 const MAX_HISTORY_IMPORT = 500; // pesan terbaru per history sync
@@ -133,8 +136,11 @@ function ensureState(a) {
         chatsSeen: 0, lastChatAt: null
       },
       contactNames: {}, // jid -> nama dari kontak/history sync
+      presences: {}, // peerJid -> {status,lastSeen,updatedAt}
+      presenceSubscribed: {}, // peerJid -> waktu subscribe terakhir
       lidToPn: {}, // jid @lid -> jid nomor telepon
       rawMessages: new Map(), // id+arah -> isi proto untuk retry/addon Baileys
+      rawFullMessages: new Map(), // id+arah -> WAMessage utuh untuk teruskan
       // Alamat akun ini sendiri (nomor + LID). Balasan TIDAK PERNAH
       // boleh terkirim ke alamat ini kecuali chat ke diri sendiri;
       // alamat sendiri yang ikut tersimpan sebagai alias percakapan
@@ -331,6 +337,13 @@ function recordMessage(msg) {
       existing.pushName = msg.pushName;
       changed = true;
     }
+    ["media", "quoted", "reactions", "forwarded"].forEach(field => {
+      if (msg[field] !== undefined &&
+          JSON.stringify(msg[field]) !== JSON.stringify(existing[field])) {
+        existing[field] = msg[field];
+        changed = true;
+      }
+    });
     if (msg.deliveryStatus &&
         deliveryRank(msg.deliveryStatus) > deliveryRank(existing.deliveryStatus)) {
       existing.deliveryStatus = msg.deliveryStatus;
@@ -708,6 +721,182 @@ function extractText(message) {
     m.albumMessage && "[Album foto/video]"
   ]);
 }
+
+// ---------- Media, kutipan, reaksi (tahap 1-2) ----------
+const MEDIA_KINDS = [
+  ["imageMessage", "image", "[Foto]"],
+  ["videoMessage", "video", "[Video]"],
+  ["audioMessage", "audio", "[Pesan suara]"],
+  ["documentMessage", "document", "[Dokumen]"],
+  ["stickerMessage", "sticker", "[Stiker]"]
+];
+function mediaInfoOf(message) {
+  const m = unwrapMessage(message);
+  for (const [key, kind, label] of MEDIA_KINDS) {
+    const node = m && m[key];
+    if (!node) continue;
+    const mime = String(node.mimetype || node.mimeType || "").slice(0, 120) ||
+      (kind === "image" ? "image/jpeg" : kind === "video" ? "video/mp4" :
+       kind === "audio" ? "audio/ogg" : "application/octet-stream");
+    const size = Number(node.fileLength && node.fileLength.toNumber
+      ? node.fileLength.toNumber() : node.fileLength) || null;
+    return {
+      kind, label, mime,
+      fileName: String(node.fileName || "").slice(0, 180) || null,
+      caption: String(node.caption || "").slice(0, 2000) || null,
+      size,
+      seconds: Number(node.seconds) || null,
+      ptt: kind === "audio" ? !!node.ptt : undefined,
+      status: "pending"
+    };
+  }
+  return null;
+}
+function contextInfoOf(message) {
+  const m = unwrapMessage(message);
+  if (!m || typeof m !== "object") return null;
+  for (const value of Object.values(m)) {
+    if (value && typeof value === "object" && value.contextInfo) {
+      return value.contextInfo;
+    }
+  }
+  return null;
+}
+function quotedInfoOf(acc, message) {
+  const ctx = contextInfoOf(message);
+  if (!ctx || !ctx.quotedMessage) return null;
+  const media = mediaInfoOf(ctx.quotedMessage);
+  const text = extractText(ctx.quotedMessage) || (media && media.label) || "[Pesan]";
+  const participant = normalizeJid(ctx.participant);
+  return {
+    waId: ctx.stanzaId ? String(ctx.stanzaId) : null,
+    fromMe: !!(participant && acc && isOwnJid(acc, participant)),
+    text: String(text).slice(0, 500),
+    mediaKind: media ? media.kind : null
+  };
+}
+function reactionInfoOf(message) {
+  const m = unwrapMessage(message);
+  const r = m && m.reactionMessage;
+  if (!r || !r.key || !r.key.id) return null;
+  return {
+    targetId: String(r.key.id),
+    targetFromMe: !!r.key.fromMe,
+    emoji: String(r.text || "").slice(0, 16)
+  };
+}
+function safeMediaExt(mime, fileName) {
+  const fromName = String(fileName || "").match(/\.([A-Za-z0-9]{1,10})$/);
+  if (fromName) return "." + fromName[1].toLowerCase();
+  const map = {
+    "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
+    "image/gif": ".gif", "video/mp4": ".mp4", "video/webm": ".webm",
+    "audio/ogg": ".ogg", "audio/mpeg": ".mp3", "audio/mp4": ".m4a",
+    "audio/webm": ".webm", "audio/wav": ".wav", "application/pdf": ".pdf"
+  };
+  return map[String(mime || "").split(";")[0].trim().toLowerCase()] || ".bin";
+}
+function mediaFileName(accountId, waId, mime, fileName) {
+  const crypto = require("crypto");
+  const hash = crypto.createHash("sha256")
+    .update(String(accountId) + ":" + String(waId)).digest("hex").slice(0, 24);
+  return hash + safeMediaExt(mime, fileName);
+}
+function publicMedia(media) {
+  if (!media) return null;
+  const out = Object.assign({}, media);
+  if (out.file) out.url = "/__chatgenz/media/" + encodeURIComponent(out.file);
+  return out;
+}
+// Antrean unduh media: maksimal 2 bersamaan agar history sync besar
+// tidak membanjiri koneksi. File hanya di data/wa-media (gitignore);
+// server.py yang menyajikannya dan hanya untuk loopback/sesi PIN.
+const mediaQueue = [];
+let mediaActive = 0;
+function queueMediaDownload(acc, msg, recorded) {
+  if (!acc || !msg || !recorded || !recorded.media) return;
+  if (recorded.media.status === "ready" && recorded.media.file) return;
+  if (recorded.media.size && recorded.media.size > MAX_MEDIA_BYTES) {
+    recorded.media = Object.assign({}, recorded.media, {
+      status: "too-large",
+      error: "Media lebih dari 16 MB, buka di WhatsApp HP."
+    });
+    recorded.seq = ++history.seq;
+    saveHistory();
+    return;
+  }
+  mediaQueue.push({ acc, msg, recorded });
+  pumpMediaQueue();
+}
+function pumpMediaQueue() {
+  while (mediaActive < 2 && mediaQueue.length) {
+    const job = mediaQueue.shift();
+    mediaActive++;
+    downloadMediaJob(job).catch(() => {}).finally(() => {
+      mediaActive--;
+      pumpMediaQueue();
+    });
+  }
+}
+async function downloadMediaJob({ acc, msg, recorded }) {
+  try {
+    if (!baileys || typeof baileys.downloadMediaMessage !== "function") {
+      throw new Error("Baileys belum siap");
+    }
+    const buffer = await baileys.downloadMediaMessage(msg, "buffer", {
+      logger: silentLogger
+    }, acc.sock && acc.sock.updateMediaMessage ? {
+      logger: silentLogger,
+      reuploadRequest: m => acc.sock.updateMediaMessage(m)
+    } : undefined);
+    if (!buffer || !buffer.length) throw new Error("Media kosong");
+    if (buffer.length > MAX_MEDIA_BYTES) {
+      recorded.media = Object.assign({}, recorded.media, {
+        status: "too-large", size: buffer.length,
+        error: "Media lebih dari 16 MB, buka di WhatsApp HP."
+      });
+    } else {
+      fs.mkdirSync(MEDIA_DIR, { recursive: true });
+      const file = mediaFileName(acc.id, recorded.waMessageId || recorded.id,
+        recorded.media.mime, recorded.media.fileName);
+      const tmp = path.join(MEDIA_DIR, file + ".tmp");
+      fs.writeFileSync(tmp, buffer);
+      fs.renameSync(tmp, path.join(MEDIA_DIR, file));
+      recorded.media = Object.assign({}, recorded.media, {
+        status: "ready", file, size: buffer.length,
+        url: "/__chatgenz/media/" + encodeURIComponent(file)
+      });
+    }
+  } catch (e) {
+    recorded.media = Object.assign({}, recorded.media, {
+      status: "failed",
+      error: "Media belum bisa diunduh dari WhatsApp."
+    });
+    logDiag("media-download-failed", {
+      account: acc.id, error: String(e && e.message || e).slice(0, 160)
+    });
+  }
+  recorded.seq = ++history.seq;
+  saveHistory();
+}
+function applyReaction(acc, peer, msg, reaction, source) {
+  const candidates = seenIds.get(seenKey(acc.id, reaction.targetId)) || [];
+  const target = candidates.find(m => !!m.fromMe === !!reaction.targetFromMe) ||
+    candidates[0];
+  if (!target) return null;
+  const fromMe = !!msg.key.fromMe;
+  const list = Array.isArray(target.reactions) ? target.reactions.slice() : [];
+  const kept = list.filter(r => !!r.fromMe !== fromMe);
+  if (reaction.emoji) {
+    kept.push({ emoji: reaction.emoji, fromMe, at: timestampMs(msg.messageTimestamp) });
+  }
+  target.reactions = kept;
+  target.seq = ++history.seq;
+  saveHistory();
+  logDiag("reaction", { account: acc.id, source, fromMe, hasEmoji: !!reaction.emoji });
+  return markDuplicate(target, false);
+}
+
 // Pesan personal yang isinya belum/tidak bisa diekstrak tetap harus
 // tampil sebagai placeholder, bukan hilang. Hanya pesan protokol
 // murni antarperangkat yang memang bukan chat yang dilewati.
@@ -1050,10 +1239,75 @@ class SendError extends Error {
     this.code = code;
   }
 }
+
+function findStoredMessage(acc, messageId) {
+  if (!acc || !messageId) return null;
+  const list = seenIds.get(seenKey(acc.id, messageId)) || [];
+  return list[0] || history.messages.find(m =>
+    m.accountId === acc.id && (m.id === String(messageId) ||
+      m.waMessageId === String(messageId))) || null;
+}
+function quotedObject(acc, destJid, quotedId) {
+  const target = findStoredMessage(acc, quotedId);
+  if (!target) return null;
+  const mediaLabel = target.media && target.media.label;
+  return {
+    key: {
+      remoteJid: destJid,
+      fromMe: !!target.fromMe,
+      id: String(target.waMessageId || target.id)
+    },
+    message: { conversation: String(target.text || mediaLabel || "[Pesan]").slice(0, 2000) }
+  };
+}
+function decodeMediaUpload(media) {
+  if (!media || typeof media !== "object") return null;
+  const kind = ["image", "video", "audio", "document"].includes(media.kind)
+    ? media.kind : null;
+  if (!kind) throw new SendError("Jenis media tidak dikenal.", 400, "bad-media");
+  const b64 = String(media.dataBase64 || "").replace(/^data:[^,]+,/, "");
+  if (!b64) throw new SendError("File media kosong.", 400, "bad-media");
+  const buffer = Buffer.from(b64, "base64");
+  if (!buffer.length) throw new SendError("File media kosong.", 400, "bad-media");
+  if (buffer.length > MAX_MEDIA_BYTES) {
+    throw new SendError("File lebih dari batas 16 MB.", 413, "media-too-large");
+  }
+  return {
+    kind, buffer,
+    mime: String(media.mime || "application/octet-stream").slice(0, 120),
+    fileName: String(media.fileName || "file").replace(/[\\/:*?"<>|]/g, "_").slice(0, 180),
+    caption: String(media.caption || "").slice(0, 2000),
+    seconds: Number(media.seconds) || undefined,
+    ptt: !!media.ptt
+  };
+}
+function contentFromSpec(spec) {
+  if (spec && spec.forwardRaw) return { forward: spec.forwardRaw, force: true };
+  if (spec && spec.mediaUpload) {
+    const up = spec.mediaUpload;
+    if (up.kind === "image") return { image: up.buffer, caption: up.caption || undefined, mimetype: up.mime };
+    if (up.kind === "video") return { video: up.buffer, caption: up.caption || undefined, mimetype: up.mime };
+    if (up.kind === "audio") return { audio: up.buffer, mimetype: up.mime, ptt: up.ptt, seconds: up.seconds };
+    return { document: up.buffer, mimetype: up.mime, fileName: up.fileName, caption: up.caption || undefined };
+  }
+  return { text: String((spec && spec.text) || "") };
+}
+function specText(spec) {
+  if (spec && spec.mediaUpload) {
+    const labels = { image: "[Foto]", video: "[Video]", audio: "[Pesan suara]", document: "[Dokumen]" };
+    return spec.mediaUpload.caption || labels[spec.mediaUpload.kind] || "[Media]";
+  }
+  if (spec && spec.forwardText) return spec.forwardText;
+  return String((spec && spec.text) || "");
+}
 // Satu-satunya jalur kirim. Mengembalikan pesan tersimpan berstatus
 // "sent" hanya bila Baileys mengembalikan message id; semua kegagalan
 // dilempar sebagai SendError agar bubble tampil ⚠, bukan centang.
 async function sendWaMessage(acc, rawJid, text, opts) {
+  return sendWaContent(acc, rawJid, { text }, opts);
+}
+async function sendWaContent(acc, rawJid, spec, opts) {
+  const text = specText(spec);
   refreshOwnIdentity(acc);
   // Pulihkan pemetaan LID<->nomor dari store Baileys bila ada.
   try {
@@ -1127,10 +1381,12 @@ async function sendWaMessage(acc, rawJid, text, opts) {
       "Tunggu status Terhubung, lalu kirim lagi.", 409, "not-ready");
   }
 
+  const content = contentFromSpec(spec);
+  const quoted = spec && spec.quotedId ? quotedObject(acc, jid, spec.quotedId) : null;
   let sent;
   try {
     sent = await Promise.race([
-      acc.sock.sendMessage(jid, { text }),
+      acc.sock.sendMessage(jid, content, quoted ? { quoted } : undefined),
       new Promise((_, reject) => {
         const timer = setTimeout(() => reject(new SendError(
           "Tidak ada konfirmasi dari server WhatsApp dalam " +
@@ -1170,11 +1426,171 @@ async function sendWaMessage(acc, rawJid, text, opts) {
     text,
     timestamp: Date.now(),
     pushName: null,
-    deliveryStatus: "sent"
+    deliveryStatus: "sent",
+    quoted: quoted ? {
+      waId: String(spec.quotedId), fromMe: !!quoted.key.fromMe,
+      text: quoted.message.conversation
+    } : null,
+    forwarded: !!(spec && (spec.forwardRaw || spec.forwarded)),
+    media: spec && spec.mediaUpload ? {
+      kind: spec.mediaUpload.kind,
+      label: { image: "[Foto]", video: "[Video]", audio: "[Pesan suara]", document: "[Dokumen]" }[spec.mediaUpload.kind],
+      mime: spec.mediaUpload.mime,
+      fileName: spec.mediaUpload.fileName,
+      caption: spec.mediaUpload.caption || null,
+      size: spec.mediaUpload.buffer.length,
+      seconds: spec.mediaUpload.seconds || null,
+      ptt: spec.mediaUpload.kind === "audio" ? !!spec.mediaUpload.ptt : undefined,
+      status: "pending"
+    } : (spec && spec.forwardMedia ? publicMedia(spec.forwardMedia) : null)
   }) || (seenIds.get(seenKey(acc.id, sentId)) || [])[0];
+  if (recorded && spec && spec.mediaUpload) {
+    try {
+      fs.mkdirSync(MEDIA_DIR, { recursive: true });
+      const file = mediaFileName(acc.id, sentId, spec.mediaUpload.mime,
+        spec.mediaUpload.fileName);
+      fs.writeFileSync(path.join(MEDIA_DIR, file), spec.mediaUpload.buffer);
+      recorded.media = Object.assign({}, recorded.media, {
+        status: "ready", file,
+        url: "/__chatgenz/media/" + encodeURIComponent(file)
+      });
+      recorded.seq = ++history.seq;
+      saveHistory();
+    } catch (e) { /* pesan terkirim; salinan lokal saja yang gagal */ }
+  }
   if (recorded && !recorded.deliveryStatus) recorded.deliveryStatus = "sent";
   logDiag("send-ok", { account: acc.id, destType, jid: maskJid(jid) });
   return recorded;
+}
+
+// ---------- Presence & interaksi keluar (tahap 2-3) ----------
+function presenceList() {
+  const out = [];
+  Object.values(state).forEach(acc => {
+    Object.entries(acc.presences || {}).forEach(([jid, value]) => {
+      out.push(Object.assign({ accountId: acc.id, jid }, value));
+    });
+  });
+  return out;
+}
+function applyPresenceUpdate(accountId, update) {
+  const acc = state[accountId];
+  if (!acc || !update) return 0;
+  if (!acc.presences) acc.presences = {};
+  let changed = 0;
+  const chatJid = normalizeJid(update.id);
+  Object.entries(update.presences || {}).forEach(([participant, data]) => {
+    const jid = normalizeJid(participant) || chatJid;
+    if (!jid || !isPersonalJid(jid) || isOwnJid(acc, jid)) return;
+    const status = String((data && data.lastKnownPresence) || "unavailable");
+    const lastSeenRaw = Number(data && data.lastSeen) || null;
+    acc.presences[jid] = {
+      status,
+      lastSeen: lastSeenRaw ? (lastSeenRaw > 1e12 ? lastSeenRaw : lastSeenRaw * 1000) : null,
+      updatedAt: Date.now()
+    };
+    // Pasangan LID/nomor: status yang sama dikenal dari dua alamat.
+    const mapped = acc.lidToPn && acc.lidToPn[jid];
+    if (mapped) acc.presences[normalizeJid(mapped)] = acc.presences[jid];
+    changed++;
+  });
+  return changed;
+}
+async function resolveDest(acc, rawJid, opts) {
+  // Pakai guard yang sama seperti kirim: percakapan harus dikenal,
+  // tujuan tidak pernah nomor sendiri kecuali chat diri sendiri.
+  const known = resolveKnownConversation(acc, rawJid);
+  if (!known) throw new SendError(
+    "Hanya bisa membalas percakapan yang sudah masuk ke akun ini.",
+    403, "unknown-conversation");
+  const jid = chooseSendJid(acc, known, known.matched, opts || {});
+  if (!jid) throw new SendError(
+    "Alamat tujuan terdeteksi nomor sendiri, jadi tidak dikirim.",
+    409, "self-address");
+  return { jid, known };
+}
+async function subscribePresence(acc, rawJid, opts) {
+  refreshOwnIdentity(acc);
+  const { jid } = await resolveDest(acc, rawJid, opts);
+  if (!socketReady(acc)) return { jid, subscribed: false };
+  if (!acc.presenceSubscribed) acc.presenceSubscribed = {};
+  const last = acc.presenceSubscribed[jid] || 0;
+  if (Date.now() - last > 60000) {
+    try { await acc.sock.sendPresenceUpdate("available"); } catch (e) { /* abaikan */ }
+    await acc.sock.presenceSubscribe(jid);
+    acc.presenceSubscribed[jid] = Date.now();
+  }
+  return { jid, subscribed: true };
+}
+async function sendTyping(acc, rawJid, typingState, opts) {
+  const { jid } = await resolveDest(acc, rawJid, opts);
+  if (!socketReady(acc)) return { jid, sent: false };
+  const type = typingState === "recording" ? "recording" :
+    typingState === "paused" ? "paused" : "composing";
+  await acc.sock.sendPresenceUpdate(type, jid);
+  return { jid, sent: true, type };
+}
+async function sendReaction(acc, rawJid, messageId, emoji, opts) {
+  refreshOwnIdentity(acc);
+  const { jid } = await resolveDest(acc, rawJid, opts);
+  const target = findStoredMessage(acc, messageId);
+  if (!target) throw new SendError("Pesan target reaksi tidak ditemukan.", 404, "target-missing");
+  if (!await waitForReady(acc)) throw new SendError(
+    "Akun " + acc.name + " belum terhubung.", 409, "not-ready");
+  const cleanEmoji = String(emoji || "").slice(0, 16);
+  await acc.sock.sendMessage(jid, {
+    react: {
+      text: cleanEmoji,
+      key: {
+        remoteJid: jid,
+        fromMe: !!target.fromMe,
+        id: String(target.waMessageId || target.id)
+      }
+    }
+  });
+  const kept = (Array.isArray(target.reactions) ? target.reactions : [])
+    .filter(r => !r.fromMe);
+  if (cleanEmoji) kept.push({ emoji: cleanEmoji, fromMe: true, at: Date.now() });
+  target.reactions = kept;
+  target.seq = ++history.seq;
+  saveHistory();
+  return target;
+}
+async function forwardMessage(acc, fromRawJid, messageId, toRawJid, opts) {
+  const target = findStoredMessage(acc, messageId);
+  if (!target) throw new SendError("Pesan yang diteruskan tidak ditemukan.", 404, "target-missing");
+  // Tujuan harus percakapan dikenal di akun yang sama; guard alamat
+  // sendiri tetap berlaku di sendWaContent.
+  const rawKey = String(target.waMessageId || target.id) + ":" +
+    (target.fromMe ? "out" : "in");
+  const rawFull = acc.rawFullMessages && acc.rawFullMessages.get(rawKey);
+  if (rawFull && rawFull.message) {
+    return sendWaContent(acc, toRawJid, {
+      forwardRaw: rawFull, forwardText: target.text, forwarded: true,
+      forwardMedia: target.media || null
+    }, opts);
+  }
+  if (target.media && target.media.file) {
+    const filePath = path.join(MEDIA_DIR, path.basename(target.media.file));
+    if (fs.existsSync(filePath)) {
+      const buffer = fs.readFileSync(filePath);
+      return sendWaContent(acc, toRawJid, {
+        mediaUpload: {
+          kind: target.media.kind === "sticker" ? "image" : target.media.kind,
+          buffer, mime: target.media.mime || "application/octet-stream",
+          fileName: target.media.fileName || path.basename(filePath),
+          caption: target.media.caption || "",
+          seconds: target.media.seconds || undefined,
+          ptt: !!target.media.ptt
+        },
+        forwarded: true
+      }, opts);
+    }
+  }
+  return sendWaContent(acc, toRawJid, {
+    text: target.text || (target.media && target.media.label) || "[Pesan]",
+    forwarded: true
+  }, opts);
 }
 // Event messages.update: status centang naik (terkirim -> diterima ->
 // dibaca) atau gagal. Perbarui pesan tersimpan dan naikkan seq agar
@@ -1218,10 +1634,16 @@ function timestampMs(value) {
 function rememberRawMessage(acc, msg) {
   if (!acc || !msg || !msg.key || !msg.key.id || !msg.message) return;
   if (!acc.rawMessages) acc.rawMessages = new Map();
+  acc.rawFullMessages = new Map();
   const key = String(msg.key.id) + ":" + (msg.key.fromMe ? "out" : "in");
   acc.rawMessages.set(key, msg.message);
   while (acc.rawMessages.size > 500) {
     acc.rawMessages.delete(acc.rawMessages.keys().next().value);
+  }
+  if (!acc.rawFullMessages) acc.rawFullMessages = new Map();
+  acc.rawFullMessages.set(key, msg);
+  while (acc.rawFullMessages.size > 500) {
+    acc.rawFullMessages.delete(acc.rawFullMessages.keys().next().value);
   }
 }
 async function lookupRawMessage(acc, key) {
@@ -1289,6 +1711,14 @@ function handleWaMessageInner(accountId, msg, source) {
     noteSkip(acc, "nonpersonal", { source, jid: maskJid(jid) });
     return null;
   }
+  const reaction = reactionInfoOf(msg.message);
+  if (reaction) {
+    rememberRawMessage(acc, msg);
+    const target = applyReaction(acc, peer, msg, reaction, source || "notify");
+    if (target) return target;
+    noteSkip(acc, "reaction-target-missing", { source, jid: maskJid(jid) });
+    return null;
+  }
   let text = extractText(msg.message);
   if (!text) {
     const fallback = placeholderOrSkipReason(msg);
@@ -1324,8 +1754,15 @@ function handleWaMessageInner(accountId, msg, source) {
     timestamp: ts,
     pushName: msg.key.fromMe ? null : (pushName || (manual && manual.name) || null),
     deliveryStatus: msg.key.fromMe ? deliveryStatusOf(msg.status) : null,
+    media: publicMedia(mediaInfoOf(msg.message)),
+    quoted: quotedInfoOf(acc, msg.message),
+    forwarded: !!((contextInfoOf(msg.message) || {}).forwardingScore > 0 ||
+      (contextInfoOf(msg.message) || {}).isForwarded),
     source: source || "notify"
   });
+  if (recorded && recorded.media && recorded.media.status === "pending") {
+    queueMediaDownload(acc, msg, recorded);
+  }
   if (recorded) {
     if (recorded._duplicate) {
       acc.stats.duplicates++;
@@ -1667,6 +2104,9 @@ async function connectAccount(accountId) {
     try { applyMessageUpdates(accountId, updates); } catch (e) { /* abaikan */ }
   });
 
+  sock.ev.on("presence.update", update => {
+    try { applyPresenceUpdate(accountId, update); } catch (e) { /* abaikan */ }
+  });
   sock.ev.on("contacts.upsert", contacts => rememberContacts(acc, contacts));
   sock.ev.on("contacts.update", contacts => rememberContacts(acc, contacts));
   sock.ev.on("lid-mapping.update", mapping => {
@@ -1770,6 +2210,7 @@ async function rebuildAccountInbox(accountId) {
   history.seq++; // seq tidak mundur; dashboard tahu ada perubahan
   saveHistory();
   acc.rawMessages = new Map();
+  acc.rawFullMessages = new Map();
   rawLog = rawLog.filter(e => e.accountId !== accountId);
   saveRawLog();
   acc.stats = {
@@ -1832,12 +2273,15 @@ function sendJson(res, code, payload) {
 }
 function readBody(req) {
   return new Promise(resolve => {
-    let data = "";
+    const chunks = [];
+    let size = 0;
     req.on("data", chunk => {
-      data += chunk;
-      if (data.length > 100000) req.destroy();
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) { req.destroy(); return; }
+      chunks.push(chunk);
     });
     req.on("end", () => {
+      const data = Buffer.concat(chunks).toString("utf8");
       try { resolve(data ? JSON.parse(data) : {}); } catch (e) { resolve({}); }
     });
     req.on("error", () => resolve({}));
@@ -1977,6 +2421,7 @@ const server = http.createServer(async (req, res) => {
         : history.messages.filter(m => m.seq > since);
       return sendJson(res, 200, {
         ok: true, seq: history.seq, bootId: BRIDGE_BOOT_ID, reset, messages,
+        presences: presenceList(),
         rebuildEpochs: history.rebuildEpochs || {}
       });
     }
@@ -1984,17 +2429,79 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const acc = state[body.accountId];
       const text = String(body.text || "").trim();
-      if (!acc || !body.jid || !text) {
-        return sendJson(res, 400, { ok: false, error: "accountId, jid, dan text wajib diisi" });
+      if (!acc || !body.jid || (!text && !body.media)) {
+        return sendJson(res, 400, { ok: false, error: "accountId, jid, dan text/media wajib diisi" });
       }
       try {
-        const recorded = await sendWaMessage(acc, body.jid, text,
+        const spec = body.media
+          ? { mediaUpload: decodeMediaUpload(body.media), quotedId: body.quotedId || null }
+          : { text, quotedId: body.quotedId || null };
+        if (body.media && text && !spec.mediaUpload.caption) {
+          spec.mediaUpload.caption = text;
+        }
+        const recorded = await sendWaContent(acc, body.jid, spec,
           { selfChat: body.selfChat === true });
         return sendJson(res, 200, { ok: true, message: recorded, seq: history.seq, bootId: BRIDGE_BOOT_ID });
       } catch (e) {
         return sendJson(res, e.httpCode || 502, {
           ok: false, error: String(e && e.message || e), code: e.code || "send-failed"
         });
+      }
+    }
+    if (req.method === "POST" && url.pathname === "/react") {
+      const body = await readBody(req);
+      const acc = state[body.accountId];
+      if (!acc || !body.jid || !body.messageId) {
+        return sendJson(res, 400, { ok: false, error: "accountId, jid, messageId wajib diisi" });
+      }
+      try {
+        const message = await sendReaction(acc, body.jid, body.messageId,
+          body.emoji || "", { selfChat: body.selfChat === true });
+        return sendJson(res, 200, { ok: true, message, seq: history.seq });
+      } catch (e) {
+        return sendJson(res, e.httpCode || 502, {
+          ok: false, error: String(e && e.message || e), code: e.code || "react-failed"
+        });
+      }
+    }
+    if (req.method === "POST" && url.pathname === "/forward") {
+      const body = await readBody(req);
+      const acc = state[body.accountId];
+      if (!acc || !body.messageId || !body.toJid) {
+        return sendJson(res, 400, { ok: false, error: "accountId, messageId, toJid wajib diisi" });
+      }
+      try {
+        const message = await forwardMessage(acc, body.fromJid, body.messageId,
+          body.toJid, { selfChat: body.selfChat === true });
+        return sendJson(res, 200, { ok: true, message, seq: history.seq });
+      } catch (e) {
+        return sendJson(res, e.httpCode || 502, {
+          ok: false, error: String(e && e.message || e), code: e.code || "forward-failed"
+        });
+      }
+    }
+    if (req.method === "POST" && url.pathname === "/presence/subscribe") {
+      const body = await readBody(req);
+      const acc = state[body.accountId];
+      if (!acc || !body.jid) return sendJson(res, 400, { ok: false, error: "accountId dan jid wajib diisi" });
+      try {
+        const result = await subscribePresence(acc, body.jid,
+          { selfChat: body.selfChat === true });
+        return sendJson(res, 200, { ok: true, ...result, presences: presenceList() });
+      } catch (e) {
+        return sendJson(res, e.httpCode || 502, { ok: false, error: String(e && e.message || e) });
+      }
+    }
+    if (req.method === "POST" && url.pathname === "/presence/typing") {
+      const body = await readBody(req);
+      const acc = state[body.accountId];
+      if (!acc || !body.jid) return sendJson(res, 400, { ok: false, error: "accountId dan jid wajib diisi" });
+      try {
+        const result = await sendTyping(acc, body.jid, body.state || "composing",
+          { selfChat: body.selfChat === true });
+        return sendJson(res, 200, { ok: true, ...result });
+      } catch (e) {
+        return sendJson(res, e.httpCode || 502, { ok: false, error: String(e && e.message || e) });
       }
     }
     return sendJson(res, 404, { ok: false, error: "not found" });
@@ -2031,6 +2538,10 @@ module.exports = {
   deliveryStatusOf, applyMessageUpdates, SendError,
   conversationDiagnostics, rebuildAccountInbox, refreshOwnIdentity,
   rawConversations, setManualPeer, clearManualPeer, manualPeerOf,
+  mediaInfoOf, quotedInfoOf, reactionInfoOf, publicMedia, decodeMediaUpload,
+  sendWaContent, sendReaction, forwardMessage, applyPresenceUpdate,
+  presenceList, subscribePresence, sendTyping, findStoredMessage,
+  MAX_MEDIA_BYTES,
   matchesManual, get rawLog() { return rawLog; },
   state, history, server, PLACEHOLDER_TEXT, BRIDGE_VERSION
 };
