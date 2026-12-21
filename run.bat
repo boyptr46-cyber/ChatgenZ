@@ -23,6 +23,10 @@ echo ============================================
 echo  ChatgenZ - cek update dari GitHub...
 echo ============================================
 
+rem Tutup server lama di port 1878 otomatis, tanpa Ctrl+C dan tanpa
+rem prompt Y/N, supaya update dan server baru tidak bentrok.
+call :stopserver
+
 where git >nul 2>nul
 if errorlevel 1 goto nogit
 
@@ -75,23 +79,73 @@ echo lalu jalankan run.bat lagi. Server lokal tetap dijalankan sekarang.
 :run
 echo.
 echo Menjalankan ChatgenZ di http://localhost:1878
-echo Tekan Ctrl+C untuk berhenti.
-start "" http://localhost:1878
+rem Server dijalankan tersembunyi (pythonw / jendela hidden), jadi jendela
+rem CMD ini boleh hilang setelah status update terbaca.
+set "SERVER_CMD="
+if exist "server.py" set "SERVER_CMD=server.py"
+if not defined SERVER_CMD set "SERVER_CMD=-m http.server 1878 --bind 127.0.0.1"
+
+where pythonw >nul 2>nul
+if not errorlevel 1 goto run_pythonw
+where pyw >nul 2>nul
+if not errorlevel 1 goto run_pyw
 where python >nul 2>nul
-if not errorlevel 1 goto python
+if not errorlevel 1 goto run_python_hidden
 where py >nul 2>nul
-if not errorlevel 1 goto py
+if not errorlevel 1 goto run_py_hidden
 echo [Gagal] Python tidak ditemukan. Unduh dari https://www.python.org/downloads/
 echo atau buka index.html langsung di browser.
 pause
 exit /b
 
-:python
-python -m http.server 1878
+:run_pythonw
+start "" pythonw %SERVER_CMD%
+goto verify
+
+:run_pyw
+start "" pyw %SERVER_CMD%
+goto verify
+
+:run_python_hidden
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath python -ArgumentList '%SERVER_CMD%' -WorkingDirectory '%CD%' -WindowStyle Hidden"
+goto verify
+
+:run_py_hidden
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath py -ArgumentList '%SERVER_CMD%' -WorkingDirectory '%CD%' -WindowStyle Hidden"
+goto verify
+
+:verify
+set /a TRIES=0
+:verify_loop
+powershell -NoProfile -ExecutionPolicy Bypass -Command "if (Get-NetTCPConnection -LocalPort 1878 -State Listen -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }" >nul 2>nul
+if not errorlevel 1 goto started
+set /a TRIES+=1
+if %TRIES% GEQ 10 goto start_failed
+timeout /t 1 /nobreak >nul
+goto verify_loop
+
+:started
+start "" http://localhost:1878
+echo.
+echo Server berjalan tersembunyi, browser dibuka ke http://localhost:1878
+echo Jendela CMD ini tertutup otomatis. Untuk berhenti, jalankan stop.bat
+timeout /t 3 /nobreak >nul
+exit /b
+
+:start_failed
+echo.
+echo [Gagal] Server tidak menyala di port 1878.
+echo Coba jalankan run.bat lagi, atau periksa apakah Python terpasang benar.
 pause
 exit /b
 
-:py
-py -m http.server 1878
-pause
+rem ---------------------------------------------------------------
+rem Tutup proses yang mendengarkan port 1878 (server lama ChatgenZ).
+rem Hanya proses di port itu yang ditutup, paksa tanpa prompt.
+:stopserver
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$c = Get-NetTCPConnection -LocalPort 1878 -State Listen -ErrorAction SilentlyContinue; foreach ($x in $c) { $p = Get-Process -Id $x.OwningProcess -ErrorAction SilentlyContinue; if ($p -and $p.Id -gt 4) { Write-Host ('Menutup server lama di port 1878: ' + $p.ProcessName + ' (PID ' + $p.Id + ')'); Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }"
+for /f "tokens=5" %%P in ('netstat -ano 2^>nul ^| findstr /R /C:":1878 .*LISTENING"') do (
+    if not "%%P"=="0" if not "%%P"=="4" taskkill /F /PID %%P >nul 2>nul
+)
+timeout /t 1 /nobreak >nul
 exit /b

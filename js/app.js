@@ -819,7 +819,7 @@
     updateAvailable = available;
     updateBtn.classList.toggle("has-update", available);
     updateBtn.title = available
-      ? "Ada versi baru di GitHub! Klik untuk memuat ulang. Bila tetap kuning, jalankan run.bat lagi untuk menarik update-nya"
+      ? "Ada versi baru di GitHub! Klik untuk update: server ditutup otomatis, update ditarik, server menyala lagi, halaman memuat ulang"
       : "Sudah versi terbaru, sama dengan GitHub";
   }
 
@@ -855,18 +855,68 @@
       });
   }
 
-  updateBtn.addEventListener("click", () => {
-    if (updateAvailable) {
+  function reloadFresh() {
+    const url = new URL(window.location.href);
+    url.searchParams.set("v", String(Date.now()));
+    window.location.replace(url.toString());
+  }
+
+  // Tombol Update benar-benar memperbarui: server lokal menutup dirinya
+  // sendiri (tanpa Ctrl+C), menarik versi terbaru dari GitHub, menyala
+  // lagi tersembunyi, lalu halaman ini memuat ulang otomatis.
+  function applyUpdate() {
+    const old = updateBtn.textContent;
+    updateBtn.disabled = true;
+    updateBtn.textContent = "⏳ Update…";
+    fetch("__chatgenz/update", {
+      method: "POST",
+      headers: { "X-ChatgenZ-Update": "1" },
+      cache: "no-store"
+    }).then(r => {
+      if (!r.ok) throw new Error(r.status);
+      updateBtn.textContent = "⏳ Menunggu server…";
+      let sawDown = false;
+      let tries = 0;
+      const poll = () => {
+        tries += 1;
+        fetch("__chatgenz/ping?check=" + Date.now(), { cache: "no-store" })
+          .then(r => {
+            if (!r.ok) throw new Error(r.status);
+            if (sawDown || tries > 25) reloadFresh();
+            else setTimeout(poll, 1000);
+          })
+          .catch(() => {
+            sawDown = true;
+            if (tries > 90) {
+              updateBtn.disabled = false;
+              updateBtn.textContent = old;
+              window.alert("Server belum menyala lagi setelah update.\n\nJalankan run.bat lagi, server lama di port 1878 akan ditutup otomatis tanpa Ctrl+C.");
+            } else {
+              setTimeout(poll, 1000);
+            }
+          });
+      };
+      setTimeout(poll, 1500);
+    }).catch(() => {
+      // Server lama belum mendukung update otomatis (misalnya masih
+      // http.server biasa): muat ulang sekali, bila tetap kuning
+      // arahkan ke run.bat yang menutup server lama otomatis.
+      updateBtn.disabled = false;
+      updateBtn.textContent = old;
       let alreadyTried = false;
       try { alreadyTried = sessionStorage.getItem("chatgenz_update_clicked") === "1"; } catch (e) { /* abaikan */ }
       if (alreadyTried) {
-        window.alert("File lokal masih versi lama, jadi memuat ulang saja tidak cukup.\n\nTutup server (Ctrl+C di jendela run.bat), jalankan run.bat lagi supaya update ditarik dari GitHub, lalu refresh halaman ini.");
+        window.alert("File lokal masih versi lama.\n\nJalankan run.bat lagi: server lama di port 1878 ditutup otomatis tanpa Ctrl+C, update ditarik dari GitHub, lalu refresh halaman ini.");
         return;
       }
       try { sessionStorage.setItem("chatgenz_update_clicked", "1"); } catch (e) { /* abaikan */ }
-      const url = new URL(window.location.href);
-      url.searchParams.set("v", String(Date.now()));
-      window.location.replace(url.toString());
+      reloadFresh();
+    });
+  }
+
+  updateBtn.addEventListener("click", () => {
+    if (updateAvailable) {
+      applyUpdate();
     } else {
       checkUpdate().then(available => {
         if (available) return;
