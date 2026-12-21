@@ -258,3 +258,45 @@ body {
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.06); }
 }
+
+/* ---------- Hapus pesan & percakapan ---------- */
+.bubble .delete-btn {
+  position: absolute; top: 2px; right: 4px;
+  border: none; background: rgba(255,255,255,.85); cursor: pointer;
+  width: 24px; height: 24px; border-radius: 50%;
+  font-size: 11px; line-height: 1; opacity: 0; transition: opacity .15s;
+  box-shadow: 0 1px 2px rgba(0,0,0,.18);
+}
+.bubble.out .delete-btn { right: 32px; }
+.bubble:hover .delete-btn, .bubble:focus-within .delete-btn { opacity: 1; }
+@media (hover: none) { .bubble .delete-btn { opacity: .75; } }
+.bubble.deleted { background: #f0f2f5; }
+.bubble.out.deleted::before { border-top-color: #f0f2f5; border-left-color: #f0f2f5; }
+.bubble.in.deleted::before { border-top-color: #f0f2f5; border-right-color: #f0f2f5; }
+.deleted-text { font-style: italic; color: var(--wa-muted); }
+.deleted-preview { font-style: italic; }
+.delete-chat-btn {
+  border: none; background: transparent; cursor: pointer;
+  width: 34px; height: 34px; border-radius: 50%;
+  font-size: 15px; opacity: 0; transition: opacity .15s; flex-shrink: 0;
+}
+.chat-item:hover .delete-chat-btn, .chat-item:focus-within .delete-chat-btn { opacity: 1; }
+.delete-chat-btn:hover { background: rgba(220,53,69,.12); }
+@media (hover: none) { .delete-chat-btn { opacity: .6; } }
+.empty-chat {
+  align-self: center; text-align: center; margin: auto;
+  color: var(--wa-muted); font-size: 14.5px;
+  background: rgba(255,255,255,.75); padding: 14px 20px; border-radius: 10px;
+}
+.dropdown-menu {
+  position: fixed; z-index: 50; min-width: 220px;
+  background: #fff; border-radius: 10px; padding: 6px 0;
+  box-shadow: 0 6px 24px rgba(0,0,0,.22);
+}
+.dropdown-item {
+  display: block; width: 100%; text-align: left;
+  border: none; background: transparent; cursor: pointer;
+  padding: 11px 18px; font-size: 14.5px; color: var(--wa-text);
+}
+.dropdown-item:hover { background: #f5f6f6; }
+.dropdown-item.danger { color: #d32f2f; }
