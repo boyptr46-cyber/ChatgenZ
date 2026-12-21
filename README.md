@@ -18,6 +18,8 @@ Aplikasi chat web dengan tampilan mirip WhatsApp, dibangun dengan HTML, CSS, dan
 - Menu ⋮ → "Kosongkan semua chat" untuk kembali ke keadaan awal kosong
 - Tombol hapus 🗑️ selalu terlihat jelas pada tiap item daftar chat, tidak perlu hover
 - Tombol Update abu-abu yang berubah kuning cerah bila ada versi baru di GitHub
+- Tiap kontak/chat punya profil User Agent Chrome sendiri yang berbeda-beda (Windows, macOS, Linux, Android, iPhone, ChromeOS). Di form tombol "＋ Tambah" ada pilihan User Agent: Otomatis (beda tiap kontak) atau pilih manual dari daftar, lengkap dengan pratinjau UA-nya. UA tampil di daftar chat dan header chat (misalnya "Chrome 131 · Windows"), klik header chat untuk info kontak dan UA lengkapnya
+- Kontak, pesan, chat terhapus, dan User Agent tiap chat tersimpan persisten di localStorage browser, jadi tetap ada dan tidak berubah setelah refresh atau dibuka lagi
 - Tombol emoji dengan pemilih emoji, tombol lampiran
 - Responsif: di layar kecil daftar chat dan ruang chat bergantian dengan tombol kembali
 
