@@ -2,7 +2,17 @@
 <html lang="id">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" id="viewportMeta" content="width=device-width, initial-scale=1.0">
+<script>
+// Mode desktop tersimpan: paksa lebar tampilan seperti PC sejak awal,
+// sebelum CSS dimuat, agar tidak berkedip tampilan HP dulu.
+try {
+  if (localStorage.getItem("chatgenz_desktop_mode_v1") === "1") {
+    document.getElementById("viewportMeta").setAttribute("content", "width=1280");
+    document.documentElement.classList.add("desktop-mode");
+  }
+} catch (e) { /* localStorage tidak tersedia */ }
+</script>
 <title>ChatgenZ Omnichannel</title>
 <!-- PWA: bisa dipasang di Android seperti aplikasi terpisah (layar penuh). -->
 <link rel="manifest" href="manifest.webmanifest" crossorigin="use-credentials">
@@ -45,10 +55,12 @@ document.write('<link rel="stylesheet" href="css/style.css' + chatgenzQ + '">');
     <button type="button" class="phone-access-btn" id="phoneAccessBtn">📱 Buka di HP (QR)</button>
     <button type="button" class="ai-chat-btn" id="aiChatBtn">🤖 Chat AI</button>
     <button type="button" class="ai-settings-btn" id="aiSettingsBtn">⚙️ Pengaturan AI</button>
-    <a class="wa-web-btn" href="https://web.whatsapp.com" target="_blank" rel="noopener noreferrer" title="Buka WhatsApp Web resmi di tab/jendela baru untuk Meta AI dan fitur resmi (satu akun, scan QR di sana). Dashboard ini tetap untuk empat akun.">🌐 WhatsApp Web resmi ↗</a>
+    <button type="button" class="wa-web-btn" id="waWebBtn" title="Tampilkan WhatsApp Web resmi di panel pinggir dashboard untuk Meta AI dan fitur resmi (satu akun, scan QR di sana). Dashboard ini tetap untuk empat akun.">🌐 WhatsApp Web resmi</button>
+    <button type="button" class="desktop-mode-btn" id="desktopModeBtn" aria-pressed="false" title="Paksa tampilan lebar seperti PC walau dibuka di HP Android. Klik lagi untuk kembali ke tampilan HP.">🖥️ Mode desktop: Mati</button>
     <div class="rail-demo-note">
       📱 <strong>WhatsApp akun asli</strong> lewat panel Akun WhatsApp (scan QR).<br>
-      🌐 <strong>WhatsApp Web resmi</strong> untuk Meta AI &amp; fitur resmi: satu akun, scan QR di sana, terbuka berdampingan di tab baru. Dashboard ini tetap empat akun.<br>
+      🌐 <strong>WhatsApp Web resmi</strong> untuk Meta AI &amp; fitur resmi: satu akun, scan QR di sana, muncul di panel pinggir dashboard. Klik <strong>nama akun WhatsApp</strong> untuk memunculkannya bagi akun itu. Dashboard ini tetap empat akun.<br>
+      🖥️ <strong>Mode desktop</strong> memaksa tampilan lebar seperti PC di HP; klik lagi untuk tampilan HP.<br>
       Saluran lain masih tampilan contoh, belum tersambung akun asli.
     </div>
     <div class="rail-user">
@@ -141,6 +153,21 @@ document.write('<link rel="stylesheet" href="css/style.css' + chatgenzQ + '">');
     <div class="modal-body" id="modalBody"></div>
   </div>
 </div>
+<!-- Panel pinggir WhatsApp Web resmi: tampil di layar yang sama, bukan tab baru.
+     WhatsApp dapat memblokir penempelan iframe; bila kosong, tombol cadangan
+     membuka jendela berdampingan. -->
+<aside class="wa-web-panel" id="waWebPanel" aria-label="Panel WhatsApp Web resmi" hidden>
+  <header class="wa-web-panel-header">
+    <div class="wa-web-panel-title" id="waWebPanelTitle">🌐 WhatsApp Web resmi</div>
+    <button type="button" class="icon-btn wa-web-panel-close" id="waWebPanelClose" aria-label="Tutup panel WhatsApp Web">✕</button>
+  </header>
+  <div class="wa-web-panel-note" id="waWebPanelNote"></div>
+  <iframe class="wa-web-frame" id="waWebFrame" title="WhatsApp Web resmi" referrerpolicy="no-referrer"></iframe>
+  <div class="wa-web-panel-fallback">
+    Bila panel di atas kosong, WhatsApp memblokir penempelan WhatsApp Web di dalam halaman lain.
+    <a class="wa-web-fallback-btn" id="waWebFallbackBtn" href="https://web.whatsapp.com" target="_blank" rel="noopener noreferrer">Buka di jendela berdampingan ↗</a>
+  </div>
+</aside>
 <script>
 document.write('<script src="js/data.js' + chatgenzQ + '"><\/script>');
 document.write('<script src="js/app.js' + chatgenzQ + '"><\/script>');
