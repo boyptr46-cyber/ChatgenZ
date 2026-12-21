@@ -9,6 +9,7 @@
   const chatAvatar = document.getElementById("chatAvatar");
   const chatName = document.getElementById("chatName");
   const chatStatus = document.getElementById("chatStatus");
+  const chatUA = document.getElementById("chatUA");
   const messageInput = document.getElementById("messageInput");
   const sendBtn = document.getElementById("sendBtn");
   const backBtn = document.getElementById("backBtn");
@@ -29,6 +30,94 @@
   let editingMsg = null;
   // Percakapan yang dihapus menunggu di sini, bisa dipulihkan satu per satu.
   const deletedChats = [];
+
+  // ---------- Profil User Agent Chrome ----------
+  // Tiap kontak/chat mendapat profil UA Chrome sendiri yang berbeda,
+  // tersimpan bersama data chat (localStorage) dan tidak berubah-ubah.
+  const UA_PROFILES = [
+    { label: "Chrome 131 · Windows", ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" },
+    { label: "Chrome 130 · Windows", ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36" },
+    { label: "Chrome 129 · Windows", ua: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36" },
+    { label: "Chrome 131 · macOS", ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" },
+    { label: "Chrome 128 · macOS", ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36" },
+    { label: "Chrome 130 · Linux", ua: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36" },
+    { label: "Chrome 131 · Android", ua: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.39 Mobile Safari/537.36" },
+    { label: "Chrome 130 · Android", ua: "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.6723.86 Mobile Safari/537.36" },
+    { label: "Chrome 129 · Android", ua: "Mozilla/5.0 (Linux; Android 13; SM-A546B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.6668.100 Mobile Safari/537.36" },
+    { label: "Chrome 131 · iPhone", ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1" },
+    { label: "Chrome 128 · iPhone", ua: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/128.0.6613.92 Mobile/15E148 Safari/604.1" },
+    { label: "Chrome 130 · ChromeOS", ua: "Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36" }
+  ];
+
+  function uaProfileByUa(ua) {
+    return UA_PROFILES.find(p => p.ua === ua) || null;
+  }
+  function uaLabel(contact) {
+    if (!contact) return "";
+    if (contact.uaLabel) return contact.uaLabel;
+    const p = uaProfileByUa(contact.userAgent);
+    return p ? p.label : "";
+  }
+  // Otomatis: pilih profil yang belum dipakai kontak lain; bila semua
+  // sudah dipakai, pilih yang paling jarang dipakai agar tetap menyebar.
+  function nextAutoUA() {
+    const used = {};
+    CONTACTS.concat(deletedChats).forEach(c => {
+      if (c.userAgent) used[c.userAgent] = (used[c.userAgent] || 0) + 1;
+    });
+    let best = UA_PROFILES[0];
+    UA_PROFILES.forEach(p => {
+      if ((used[p.ua] || 0) < (used[best.ua] || 0)) best = p;
+    });
+    return best;
+  }
+  function ensureUA(contact) {
+    if (!contact.userAgent) {
+      const p = nextAutoUA();
+      contact.userAgent = p.ua;
+      contact.uaLabel = p.label;
+    } else if (!contact.uaLabel) {
+      const p = uaProfileByUa(contact.userAgent);
+      contact.uaLabel = p ? p.label : "Chrome · profil khusus";
+    }
+    return contact;
+  }
+
+  // ---------- Penyimpanan persisten (localStorage) ----------
+  // Kontak, pesan, chat terhapus, dan User Agent tiap chat tersimpan di
+  // browser, jadi tetap ada dan sama setelah refresh / dibuka lagi.
+  const STORAGE_KEY = "chatgenz_data_v1";
+  function saveData() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        contacts: CONTACTS,
+        deletedChats: deletedChats
+      }));
+    } catch (e) { /* penyimpanan penuh/diblokir: aplikasi tetap jalan */ }
+  }
+  function loadData() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return;
+      const data = JSON.parse(raw);
+      if (Array.isArray(data.contacts)) {
+        CONTACTS.length = 0;
+        data.contacts.forEach(c => { if (c && c.name) CONTACTS.push(c); });
+      }
+      if (Array.isArray(data.deletedChats)) {
+        deletedChats.length = 0;
+        data.deletedChats.forEach(c => { if (c && c.name) deletedChats.push(c); });
+      }
+    } catch (e) { /* data rusak: mulai dari keadaan awal */ }
+    // Kontak lama yang belum punya UA diberi profil berbeda, lalu disimpan.
+    let changed = false;
+    CONTACTS.concat(deletedChats).forEach(c => {
+      if (!Array.isArray(c.messages)) c.messages = [];
+      if (!c.userAgent) { ensureUA(c); changed = true; }
+      else if (!c.uaLabel) { ensureUA(c); changed = true; }
+    });
+    if (changed) saveData();
+  }
 
   function initials(name) {
     return name.replace(/[^\p{L}\s]/gu, "").trim().split(/\s+/)
@@ -55,7 +144,8 @@
     chatList.innerHTML = "";
     const visible = CONTACTS.filter(c =>
       !q || c.name.toLowerCase().includes(q) ||
-      previewText(lastMessage(c)).toLowerCase().includes(q));
+      previewText(lastMessage(c)).toLowerCase().includes(q) ||
+      uaLabel(c).toLowerCase().includes(q));
 
     if (!visible.length) {
       chatList.innerHTML = CONTACTS.length
@@ -113,7 +203,11 @@
         deleteConversation(contact);
       });
 
-      body.append(top, bottom);
+      const uaLine = document.createElement("div");
+      uaLine.className = "chat-item-ua";
+      uaLine.textContent = "🌐 " + uaLabel(contact);
+      uaLine.title = contact.userAgent || "";
+      body.append(top, bottom, uaLine);
       item.append(avatar, body, delChatBtn);
       item.addEventListener("click", () => openChat(contact.id));
       item.addEventListener("keydown", e => {
@@ -181,6 +275,7 @@
     msg.text = "";
     msg.edited = false;
     if (editingMsg === msg) cancelEdit();
+    saveData();
     renderMessages(contact);
     renderChatList(searchInput.value);
   }
@@ -192,6 +287,7 @@
     msg.deleted = false;
     delete msg.deletedText;
     delete msg.deletedEdited;
+    saveData();
     renderMessages(contact);
     renderChatList(searchInput.value);
   }
@@ -203,6 +299,8 @@
     chatAvatar.style.background = "";
     chatName.textContent = "Pilih chat";
     chatStatus.textContent = "";
+    chatUA.textContent = "";
+    chatUA.title = "";
     messagesEl.innerHTML = "";
     const empty = document.createElement("div");
     empty.className = "empty-chat";
@@ -219,6 +317,7 @@
     if (idx !== -1) CONTACTS.splice(idx, 1);
     if (!deletedChats.includes(contact)) deletedChats.unshift(contact);
     if (activeId === contact.id) clearChatArea();
+    saveData();
     renderChatList(searchInput.value);
   }
 
@@ -227,6 +326,7 @@
     if (!window.confirm("Kosongkan semua chat? Semua kontak, percakapan, dan chat terhapus akan dihilangkan.")) return;
     CONTACTS.length = 0;
     deletedChats.length = 0;
+    saveData();
     clearChatArea();
     renderChatList(searchInput.value);
   }
@@ -345,6 +445,10 @@
     chatAvatar.style.background = contact.color;
     chatName.textContent = contact.name;
     chatStatus.textContent = contact.status;
+    ensureUA(contact);
+    chatUA.textContent = "🌐 " + uaLabel(contact);
+    chatUA.title = contact.userAgent;
+    saveData();
     renderMessages(contact);
     renderChatList(searchInput.value);
     app.classList.add("chat-open");
@@ -365,6 +469,7 @@
         editingMsg.edited = true;
       }
       cancelEdit();
+      saveData();
       renderMessages(contact);
       renderChatList(searchInput.value);
       return;
@@ -372,6 +477,7 @@
 
     const msg = { from: "me", text, time: nowTime(), date: "Hari ini", read: false };
     contact.messages.push(msg);
+    saveData();
     renderMessages(contact);
     renderChatList(searchInput.value);
   }
@@ -428,6 +534,32 @@
     emojiLabel.appendChild(emojiInput);
     row.append(statusLabel, emojiLabel);
 
+    // Pilihan User Agent profil Chrome, jelas terlihat di form Tambah.
+    const uaLabelEl = document.createElement("label");
+    uaLabelEl.textContent = "User Agent profil Chrome";
+    const uaSelect = document.createElement("select");
+    uaSelect.id = "uaSelect";
+    const autoProfile = nextAutoUA();
+    const autoOpt = document.createElement("option");
+    autoOpt.value = "auto";
+    autoOpt.textContent = "Otomatis — beda tiap kontak (berikutnya: " + autoProfile.label + ")";
+    uaSelect.appendChild(autoOpt);
+    UA_PROFILES.forEach((p, i) => {
+      const opt = document.createElement("option");
+      opt.value = String(i);
+      opt.textContent = p.label;
+      uaSelect.appendChild(opt);
+    });
+    uaLabelEl.appendChild(uaSelect);
+    const uaPreview = document.createElement("div");
+    uaPreview.className = "ua-preview";
+    function refreshUaPreview() {
+      const p = uaSelect.value === "auto" ? nextAutoUA() : UA_PROFILES[Number(uaSelect.value)];
+      uaPreview.textContent = p.label + " — " + p.ua;
+    }
+    uaSelect.addEventListener("change", refreshUaPreview);
+    refreshUaPreview();
+
     const actions = document.createElement("div");
     actions.className = "form-actions";
     const cancelBtn = document.createElement("button");
@@ -441,21 +573,25 @@
     saveBtn.textContent = "＋ Tambah kontak";
     actions.append(cancelBtn, saveBtn);
 
-    form.append(nameLabel, row, actions);
+    form.append(nameLabel, row, uaLabelEl, uaPreview, actions);
     form.addEventListener("submit", e => {
       e.preventDefault();
       const baseName = nameInput.value.trim();
       if (!baseName) { nameInput.focus(); return; }
       const emoji = emojiInput.value.trim();
+      const uaProfile = uaSelect.value === "auto" ? nextAutoUA() : UA_PROFILES[Number(uaSelect.value)];
       const contact = {
         id: "kontak-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7),
         name: emoji ? baseName + " " + emoji : baseName,
         color: AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)],
         status: statusInput.value.trim() || "online",
         unread: 0,
+        userAgent: uaProfile.ua,
+        uaLabel: uaProfile.label,
         messages: []
       };
       CONTACTS.unshift(contact);
+      saveData();
       closeModal();
       renderChatList(searchInput.value);
       openChat(contact.id);
@@ -468,6 +604,7 @@
     const idx = deletedChats.indexOf(contact);
     if (idx !== -1) deletedChats.splice(idx, 1);
     if (!CONTACTS.includes(contact)) CONTACTS.unshift(contact);
+    saveData();
     closeModal();
     renderChatList(searchInput.value);
     openChat(contact.id);
@@ -477,6 +614,7 @@
     if (!window.confirm('Hapus permanen percakapan dengan "' + contact.name + '"? Ini tidak bisa dikembalikan.')) return;
     const idx = deletedChats.indexOf(contact);
     if (idx !== -1) deletedChats.splice(idx, 1);
+    saveData();
     showDeletedChats();
   }
 
@@ -504,7 +642,11 @@
       const preview = document.createElement("div");
       preview.className = "trash-preview";
       preview.textContent = previewText(lastMessage(contact));
-      info.append(name, preview);
+      const ua = document.createElement("div");
+      ua.className = "trash-ua";
+      ua.textContent = "🌐 " + uaLabel(contact);
+      ua.title = contact.userAgent || "";
+      info.append(name, preview, ua);
       const actions = document.createElement("div");
       actions.className = "trash-actions";
       const restoreBtn = document.createElement("button");
@@ -522,6 +664,49 @@
       modalBody.appendChild(item);
     });
   }
+
+
+  // Info kontak: nama, status, dan User Agent lengkap yang tersimpan di chat.
+  function showContactInfo() {
+    const contact = activeContact();
+    if (!contact) return;
+    ensureUA(contact);
+    openModal("Info kontak");
+    const box = document.createElement("div");
+    box.className = "contact-info";
+    const name = document.createElement("div");
+    name.className = "contact-info-name";
+    name.textContent = contact.name;
+    const status = document.createElement("div");
+    status.className = "contact-info-status";
+    status.textContent = contact.status;
+    const uaTitle = document.createElement("div");
+    uaTitle.className = "contact-info-ua-title";
+    uaTitle.textContent = "🌐 User Agent profil Chrome — " + uaLabel(contact);
+    const uaText = document.createElement("div");
+    uaText.className = "contact-info-ua";
+    uaText.textContent = contact.userAgent;
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn btn-primary";
+    copyBtn.textContent = "Salin User Agent";
+    copyBtn.addEventListener("click", () => {
+      const done = () => { copyBtn.textContent = "✓ Tersalin"; setTimeout(() => { copyBtn.textContent = "Salin User Agent"; }, 1600); };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(contact.userAgent).then(done).catch(() => {});
+      }
+    });
+    const note = document.createElement("div");
+    note.className = "contact-info-note";
+    note.textContent = "User Agent ini melekat dan tersimpan pada chat ini, tidak berubah tiap dibuka.";
+    box.append(name, status, uaTitle, uaText, copyBtn, note);
+    modalBody.appendChild(box);
+  }
+  [chatAvatar, chatName, chatStatus, chatUA].forEach(el => {
+    el.style.cursor = "pointer";
+    el.title = el === chatUA ? el.title : "Lihat info kontak";
+    el.addEventListener("click", showContactInfo);
+  });
 
   newChatBtn.addEventListener("click", showAddContact);
 
@@ -696,6 +881,7 @@
   setInterval(checkUpdate, 60000);
 
   // ---------- Mulai ----------
+  loadData();
   renderChatList("");
   if (window.innerWidth > 900 && CONTACTS.length) openChat(CONTACTS[0].id);
   else clearChatArea();
