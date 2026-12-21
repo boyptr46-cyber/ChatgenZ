@@ -32,7 +32,7 @@ Dashboard inbox omnichannel: chat dari WhatsApp, Instagram, Facebook Messenger, 
 - Tombol hijau "＋ Tambah" di header daftar chat selalu terlihat untuk menambah kontak baru (nama, saluran, status dan emoji opsional). Kontak lama buatan sendiri tetap dipertahankan saat data contoh omnichannel pertama kali digabungkan
 - Menu ⋮ → "Kosongkan semua chat" untuk kembali ke keadaan awal kosong
 - Tombol hapus 🗑️ selalu terlihat jelas pada tiap item daftar chat, tidak perlu hover
-- Tombol Update abu-abu yang berubah kuning cerah bila ada versi baru di GitHub. Klik tombol kuning itu untuk update sungguhan: server lokal menutup dirinya sendiri (tanpa Ctrl+C), menarik versi terbaru dari GitHub, menyala lagi tersembunyi, lalu halaman memuat ulang otomatis
+- Tombol "🔄 Cek update" mengecek GitHub otomatis tiap 15 detik (dan langsung saat tab kembali dibuka) lalu berubah kuning cerah "⬆️ Update sekarang" bila ada versi baru. Satu klik saja: klik saat abu-abu langsung mengecek saat itu juga dan bila ada versi baru langsung update, klik saat kuning langsung update — tanpa menunggu siklus cek berikutnya. Saat update, server lokal menutup dirinya sendiri (tanpa Ctrl+C), menarik versi terbaru dari GitHub, menyala lagi tersembunyi, lalu halaman memuat ulang otomatis
 - Tiap kontak/chat punya profil User Agent Chrome sendiri yang berbeda-beda (Windows, macOS, Linux, Android, iPhone, ChromeOS). Di form tombol "＋ Tambah" ada pilihan User Agent: Otomatis (beda tiap kontak) atau pilih manual dari daftar, lengkap dengan pratinjau UA-nya. UA tampil di daftar chat dan header chat (misalnya "Chrome 131 · Windows"), klik header chat untuk info kontak dan UA lengkapnya
 - Kontak, pesan, chat terhapus, dan User Agent tiap chat tersimpan persisten di localStorage browser, jadi tetap ada dan tidak berubah setelah refresh atau dibuka lagi
 - Tombol emoji dengan pemilih emoji
@@ -52,7 +52,7 @@ Di Windows, jalankan **`run.bat`**:
 
 Untuk menghentikan server dan jembatan WhatsApp tersembunyi itu, jalankan **`stop.bat`** — hanya proses di port 1878 dan 1879 yang ditutup, sesi login tidak dihapus.
 
-Update juga bisa dari dalam aplikasi: bila tombol Update menyala kuning cerah, klik tombol itu. Server menutup dirinya, menarik update dari GitHub, menyala lagi tersembunyi, dan halaman memuat ulang otomatis.
+Update juga bisa dari dalam aplikasi: tombol "🔄 Cek update" mengecek GitHub tiap 15 detik dan berubah kuning "⬆️ Update sekarang" bila ada versi baru. Klik tombol itu kapan saja — saat abu-abu ia mengecek saat itu juga lalu langsung update bila ada versi baru, saat kuning ia langsung update. Server menutup dirinya, menarik update dari GitHub, menyala lagi tersembunyi, dan halaman memuat ulang otomatis.
 
 Cara lain: buka `index.html` langsung di browser, atau jalankan server statis lokal:
 
