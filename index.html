@@ -35,6 +35,7 @@
         <div class="chat-header-status" id="chatStatus"></div>
       </div>
       <div class="header-actions">
+        <a class="edit-github-link" href="https://github.com/boyptr46-cyber/ChatgenZ/edit/main/index.html" target="_blank" rel="noopener noreferrer" title="Edit ChatgenZ di GitHub">✏️ Edit di GitHub</a>
         <button class="icon-btn" title="Panggilan video" aria-label="Panggilan video">📹</button>
         <button class="icon-btn" title="Panggilan suara" aria-label="Panggilan suara">📞</button>
         <button class="icon-btn" title="Menu" aria-label="Menu">⋮</button>
@@ -43,6 +44,10 @@
 
     <section class="messages" id="messages" aria-live="polite"></section>
 
+    <div class="edit-banner" id="editBanner" hidden>
+      <span>✏️ Mengedit pesan</span>
+      <button type="button" id="cancelEditBtn" aria-label="Batal edit">✕ Batal</button>
+    </div>
     <footer class="composer">
       <button class="icon-btn" id="emojiBtn" title="Emoji" aria-label="Emoji">😊</button>
       <button class="icon-btn" id="attachBtn" title="Lampiran" aria-label="Lampiran">📎</button>
