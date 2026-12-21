@@ -368,3 +368,14 @@ body {
   .trash-actions { width: 100%; justify-content: flex-end; }
   .form-row { grid-template-columns: 1fr; }
 }
+
+.chat-header-ua { font-size: 12px; color: var(--wa-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-item-ua { font-size: 11.5px; color: var(--wa-muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ua-preview { font-size: 12px; color: #54656f; background: #f0f2f5; border-radius: 8px; padding: 8px 10px; word-break: break-all; line-height: 1.45; }
+.trash-ua { font-size: 11.5px; color: var(--wa-muted); }
+.contact-info { display: flex; flex-direction: column; gap: 8px; }
+.contact-info-name { font-size: 20px; font-weight: 700; color: var(--wa-dark); }
+.contact-info-status { font-size: 14px; color: var(--wa-muted); }
+.contact-info-ua-title { font-size: 14px; font-weight: 700; color: #3b4a54; margin-top: 8px; }
+.contact-info-ua { font-size: 12.5px; background: #f0f2f5; border-radius: 8px; padding: 10px; word-break: break-all; line-height: 1.5; }
+.contact-info-note { font-size: 12.5px; color: var(--wa-muted); }
