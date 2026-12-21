@@ -1,10 +1,17 @@
-# ChatgenZ
+# ChatgenZ Omnichannel
 
-Aplikasi chat web dengan tampilan mirip WhatsApp, dibangun dengan HTML, CSS, dan JavaScript murni — tanpa framework dan tanpa build step.
+Dashboard inbox omnichannel: chat dari WhatsApp, Instagram, Facebook Messenger, Telegram, Email, dan Live Chat website dalam satu layar. Dibangun dengan HTML, CSS, dan JavaScript murni — tanpa framework dan tanpa build step.
 
-> Catatan: ini simulasi tampilan dan interaksi di sisi browser. Pesan tidak dikirim ke server mana pun dan kontak tidak membalas otomatis. Aplikasi mulai dengan daftar chat kosong; kontak ditambahkan sendiri lewat tombol hijau "＋ Tambah".
+> Catatan jujur: ini **tampilan contoh** dashboard omnichannel. Belum tersambung ke akun WhatsApp, Instagram, Facebook, Telegram, Email, atau Live Chat asli — data pelanggan di dalamnya contoh berbahasa Indonesia, pesan tidak dikirim ke server mana pun, dan kontak tidak membalas otomatis.
 
 ## Fitur
+
+- **Rail filter saluran** di kiri: Semua saluran, WhatsApp, Instagram, Facebook Messenger, Telegram, Email, Live Chat — tiap saluran ada ikon berwarna khas, jumlah percakapan, dan badge belum dibaca. Klik untuk menyaring inbox
+- Tiap chat ada badge ikon saluran di avatar, chip nama saluran, label topik (stok, ongkir, komplain, dan lain-lain), pratinjau pesan, jam, dan badge belum dibaca
+- Header chat menampilkan kontak plus saluran asalnya; kolom balas menyesuaikan, misalnya "Balas via Instagram…", dan tombol kirim berwarna saluran itu
+- Panel **Detail pelanggan** di kanan (layar lebar): saluran asal, label, jumlah pesan, dan profil User Agent
+- Data contoh realistis: pelanggan toko bertanya stok, harga, ongkir, resi, garansi, tukar ukuran, sampai komplain dan permintaan penawaran lewat email
+- Tambah kontak/chat baru dengan **pilihan saluran** di form tombol "＋ Tambah"
 
 - Sidebar daftar chat: avatar inisial berwarna, nama, pratinjau pesan terakhir, jam, dan badge jumlah pesan belum dibaca
 - Pencarian chat yang memfilter daftar secara langsung
@@ -14,7 +21,7 @@ Aplikasi chat web dengan tampilan mirip WhatsApp, dibangun dengan HTML, CSS, dan
 - Edit pesan terkirim (tombol ✏️ pada bubble), link dalam pesan otomatis bisa diklik
 - Hapus pesan (tombol 🗑️ pada bubble masuk/keluar) — diganti penanda "🚫 Pesan ini telah dihapus" seperti WhatsApp, dan bisa dipulihkan dengan tombol ↩️ pada bubble-nya
 - Hapus percakapan (tombol 🗑️ pada daftar chat atau menu ⋮ di header chat) — pindah ke "Chat terhapus" di menu ⋮, bisa dipulihkan satu per satu atau dihapus permanen
-- Daftar chat mulai kosong, tanpa kontak contoh. Tombol hijau "＋ Tambah" di header daftar chat selalu terlihat untuk menambah kontak baru (nama, status dan emoji opsional)
+- Tombol hijau "＋ Tambah" di header daftar chat selalu terlihat untuk menambah kontak baru (nama, saluran, status dan emoji opsional). Kontak lama buatan sendiri tetap dipertahankan saat data contoh omnichannel pertama kali digabungkan
 - Menu ⋮ → "Kosongkan semua chat" untuk kembali ke keadaan awal kosong
 - Tombol hapus 🗑️ selalu terlihat jelas pada tiap item daftar chat, tidak perlu hover
 - Tombol Update abu-abu yang berubah kuning cerah bila ada versi baru di GitHub. Klik tombol kuning itu untuk update sungguhan: server lokal menutup dirinya sendiri (tanpa Ctrl+C), menarik versi terbaru dari GitHub, menyala lagi tersembunyi, lalu halaman memuat ulang otomatis
@@ -50,7 +57,7 @@ Untuk hosting, repo ini bisa langsung diterbitkan lewat GitHub Pages (Settings �
 ```
 index.html      # kerangka halaman
 css/style.css   # seluruh tampilan
-js/data.js      # daftar kontak awal (kosong)
+js/data.js      # data contoh pelanggan omnichannel
 js/app.js       # logika interaksi chat
 server.py       # server lokal tersembunyi port 1878 + endpoint update
 run.bat         # tutup server lama, auto update GitHub, jalankan tersembunyi

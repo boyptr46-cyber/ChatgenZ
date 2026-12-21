@@ -1,4 +1,5 @@
-// ChatgenZ — aplikasi chat statis mirip WhatsApp (simulasi, tanpa server).
+// ChatgenZ Omnichannel — dashboard inbox banyak saluran (tampilan contoh,
+// belum tersambung akun asli; simulasi lokal tanpa server).
 (function () {
   "use strict";
 
@@ -25,11 +26,112 @@
   const modalTitle = document.getElementById("modalTitle");
   const modalBody = document.getElementById("modalBody");
   const modalCloseBtn = document.getElementById("modalCloseBtn");
+  const channelFiltersEl = document.getElementById("channelFilters");
+  const inboxStats = document.getElementById("inboxStats");
+  const chatChannel = document.getElementById("chatChannel");
+  const infoBody = document.getElementById("infoBody");
 
   let activeId = null;
+  let activeChannel = "all"; // filter saluran: all/whatsapp/instagram/facebook/telegram/email/livechat
+  let omniSeeded = false;
   let editingMsg = null;
   // Percakapan yang dihapus menunggu di sini, bisa dipulihkan satu per satu.
   const deletedChats = [];
+
+
+  // ---------- Saluran omnichannel ----------
+  // Ikon SVG kecil buatan sendiri (konstan aman), warna khas tiap saluran.
+  const CHANNELS = {
+    whatsapp:  { label: "WhatsApp", color: "#25d366",
+      icon: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6.62 10.79c1.44 2.83 3.76 5.14 6.59 6.59l2.2-2.2c.27-.27.67-.36 1.02-.24 1.12.37 2.33.57 3.57.57.55 0 1 .45 1 1V20c0 .55-.45 1-1 1-9.39 0-17-7.61-17-17 0-.55.45-1 1-1h3.5c.55 0 1 .45 1 1 0 1.25.2 2.45.57 3.57.11.35.03.74-.25 1.02l-2.2 2.2z"/></svg>' },
+    instagram: { label: "Instagram", color: "#e1306c",
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.2" cy="6.8" r="1.1" fill="currentColor" stroke="none"/></svg>' },
+    facebook:  { label: "Facebook Messenger", short: "Messenger", color: "#0084ff",
+      icon: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/></svg>' },
+    telegram:  { label: "Telegram", color: "#229ed9",
+      icon: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21.9 4.4 18.8 19.1c-.23 1.03-.85 1.28-1.72.8l-4.76-3.51-2.3 2.21c-.25.26-.47.47-.96.47l.35-4.97 9.05-8.18c.39-.35-.09-.54-.61-.19L7.6 12.95l-4.82-1.51c-1.05-.33-1.07-1.05.22-1.55L21.01 2.6c.87-.32 1.63.2 1.35 1.54z"/></svg>' },
+    email:     { label: "Email", color: "#ea4335",
+      icon: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2zm0 4-8 5-8-5V6l8 5 8-5v2z"/></svg>' },
+    livechat:  { label: "Live Chat", color: "#7c3aed",
+      icon: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 3h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-5 4v-4H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" opacity=".28"/><circle cx="7.5" cy="10.5" r="1.6"/><circle cx="12" cy="10.5" r="1.6"/><circle cx="16.5" cy="10.5" r="1.6"/></svg>' }
+  };
+  const CHANNEL_KEYS = Object.keys(CHANNELS);
+  function channelOf(contact) {
+    return CHANNELS[contact && contact.channel] ? contact.channel : "whatsapp";
+  }
+  function channelLabel(contact) { return CHANNELS[channelOf(contact)].label; }
+  function channelIconEl(key, className) {
+    const span = document.createElement("span");
+    span.className = className || "channel-icon";
+    span.style.background = CHANNELS[key].color;
+    span.innerHTML = CHANNELS[key].icon; // ikon konstan buatan sendiri, bukan teks pengguna
+    span.title = CHANNELS[key].label;
+    return span;
+  }
+  function channelChipEl(contact) {
+    const key = channelOf(contact);
+    const chip = document.createElement("span");
+    chip.className = "channel-chip";
+    chip.style.background = CHANNELS[key].color;
+    const icon = document.createElement("span");
+    icon.className = "channel-chip-icon";
+    icon.innerHTML = CHANNELS[key].icon;
+    chip.append(icon, document.createTextNode(CHANNELS[key].short || CHANNELS[key].label));
+    return chip;
+  }
+  function unreadOf(key) {
+    return CONTACTS.filter(c => key === "all" || channelOf(c) === key)
+      .reduce((sum, c) => sum + (c.unread || 0), 0);
+  }
+  function renderChannelFilters() {
+    if (!channelFiltersEl) return;
+    channelFiltersEl.innerHTML = "";
+    const items = [{ key: "all", label: "Semua saluran" }]
+      .concat(CHANNEL_KEYS.map(k => ({ key: k, label: CHANNELS[k].label })));
+    items.forEach(it => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "channel-filter" + (activeChannel === it.key ? " active" : "");
+      btn.setAttribute("aria-pressed", activeChannel === it.key ? "true" : "false");
+      if (it.key === "all") {
+        const icon = document.createElement("span");
+        icon.className = "channel-icon channel-icon-all";
+        icon.textContent = "🗂️";
+        btn.appendChild(icon);
+      } else {
+        btn.appendChild(channelIconEl(it.key));
+      }
+      const label = document.createElement("span");
+      label.className = "channel-filter-label";
+      label.textContent = it.label;
+      btn.appendChild(label);
+      const count = it.key === "all" ? CONTACTS.length
+        : CONTACTS.filter(c => channelOf(c) === it.key).length;
+      const countEl = document.createElement("span");
+      countEl.className = "channel-filter-count";
+      countEl.textContent = count;
+      btn.appendChild(countEl);
+      const unread = unreadOf(it.key);
+      if (unread) {
+        const badge = document.createElement("span");
+        badge.className = "badge channel-filter-badge";
+        badge.textContent = unread;
+        btn.appendChild(badge);
+      }
+      btn.addEventListener("click", () => {
+        activeChannel = it.key;
+        renderChatList(searchInput.value);
+      });
+      channelFiltersEl.appendChild(btn);
+    });
+    if (inboxStats) {
+      const shown = activeChannel === "all" ? CONTACTS
+        : CONTACTS.filter(c => channelOf(c) === activeChannel);
+      const label = activeChannel === "all" ? "Semua saluran" : CHANNELS[activeChannel].label;
+      inboxStats.textContent = label + " · " + shown.length + " percakapan · " +
+        unreadOf(activeChannel) + " belum dibaca";
+    }
+  }
 
   // ---------- Profil User Agent Chrome ----------
   // Tiap kontak/chat mendapat profil UA Chrome sendiri yang berbeda,
@@ -91,32 +193,48 @@
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         contacts: CONTACTS,
-        deletedChats: deletedChats
+        deletedChats: deletedChats,
+        omniSeeded: omniSeeded
       }));
     } catch (e) { /* penyimpanan penuh/diblokir: aplikasi tetap jalan */ }
   }
   function loadData() {
+    // Data contoh omnichannel dari data.js, sebelum ditimpa data tersimpan.
+    const seedContacts = CONTACTS.slice();
+    let hadSaved = false;
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
-      const data = JSON.parse(raw);
-      if (Array.isArray(data.contacts)) {
-        CONTACTS.length = 0;
-        data.contacts.forEach(c => { if (c && c.name) CONTACTS.push(c); });
-      }
-      if (Array.isArray(data.deletedChats)) {
-        deletedChats.length = 0;
-        data.deletedChats.forEach(c => { if (c && c.name) deletedChats.push(c); });
+      if (raw) {
+        hadSaved = true;
+        const data = JSON.parse(raw);
+        omniSeeded = !!data.omniSeeded;
+        if (Array.isArray(data.contacts)) {
+          CONTACTS.length = 0;
+          data.contacts.forEach(c => { if (c && c.name) CONTACTS.push(c); });
+        }
+        if (Array.isArray(data.deletedChats)) {
+          deletedChats.length = 0;
+          data.deletedChats.forEach(c => { if (c && c.name) deletedChats.push(c); });
+        }
       }
     } catch (e) { /* data rusak: mulai dari keadaan awal */ }
+    if (!omniSeeded) {
+      // Pertama kali versi omnichannel dibuka: gabungkan data contoh
+      // tanpa menghapus kontak lama buatan pengguna.
+      const known = new Set(CONTACTS.concat(deletedChats).map(c => c.id));
+      const fresh = seedContacts.filter(c => !known.has(c.id));
+      if (hadSaved && fresh.length) CONTACTS.unshift.apply(CONTACTS, fresh);
+      omniSeeded = true;
+    }
     // Kontak lama yang belum punya UA diberi profil berbeda, lalu disimpan.
     let changed = false;
     CONTACTS.concat(deletedChats).forEach(c => {
       if (!Array.isArray(c.messages)) c.messages = [];
+      if (!CHANNELS[c.channel]) { c.channel = "whatsapp"; changed = true; }
       if (!c.userAgent) { ensureUA(c); changed = true; }
       else if (!c.uaLabel) { ensureUA(c); changed = true; }
     });
-    if (changed) saveData();
+    saveData();
   }
 
   function initials(name) {
@@ -140,16 +258,19 @@
   }
 
   function renderChatList(filter) {
+    renderChannelFilters();
     const q = (filter || "").trim().toLowerCase();
     chatList.innerHTML = "";
     const visible = CONTACTS.filter(c =>
-      !q || c.name.toLowerCase().includes(q) ||
+      (activeChannel === "all" || channelOf(c) === activeChannel) &&
+      (!q || c.name.toLowerCase().includes(q) ||
       previewText(lastMessage(c)).toLowerCase().includes(q) ||
-      uaLabel(c).toLowerCase().includes(q));
+      channelLabel(c).toLowerCase().includes(q) ||
+      uaLabel(c).toLowerCase().includes(q)));
 
     if (!visible.length) {
       chatList.innerHTML = CONTACTS.length
-        ? '<div class="empty-list">Tidak ada chat yang cocok.</div>'
+        ? '<div class="empty-list">Tidak ada chat yang cocok di saluran ini.</div>'
         : '<div class="empty-list">Belum ada chat.<br>Tekan tombol hijau <strong>＋ Tambah</strong> di atas untuk menambah kontak, atau buka menu ⋮ → "Chat terhapus" untuk memulihkan.</div>';
       return;
     }
@@ -161,10 +282,13 @@
       item.setAttribute("role", "button");
       item.tabIndex = 0;
 
+      const avatarWrap = document.createElement("div");
+      avatarWrap.className = "avatar-wrap";
       const avatar = document.createElement("div");
       avatar.className = "avatar";
       avatar.style.background = contact.color;
       avatar.textContent = initials(contact.name);
+      avatarWrap.append(avatar, channelIconEl(channelOf(contact), "channel-icon channel-badge"));
 
       const body = document.createElement("div");
       body.className = "chat-item-body";
@@ -203,12 +327,22 @@
         deleteConversation(contact);
       });
 
-      const uaLine = document.createElement("div");
+      const metaLine = document.createElement("div");
+      metaLine.className = "chat-item-meta";
+      metaLine.appendChild(channelChipEl(contact));
+      if (contact.tag) {
+        const tag = document.createElement("span");
+        tag.className = "chat-tag";
+        tag.textContent = contact.tag;
+        metaLine.appendChild(tag);
+      }
+      const uaLine = document.createElement("span");
       uaLine.className = "chat-item-ua";
       uaLine.textContent = "🌐 " + uaLabel(contact);
       uaLine.title = contact.userAgent || "";
-      body.append(top, bottom, uaLine);
-      item.append(avatar, body, delChatBtn);
+      metaLine.appendChild(uaLine);
+      body.append(top, bottom, metaLine);
+      item.append(avatarWrap, body, delChatBtn);
       item.addEventListener("click", () => openChat(contact.id));
       item.addEventListener("keydown", e => {
         if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openChat(contact.id); }
@@ -292,6 +426,58 @@
     renderChatList(searchInput.value);
   }
 
+
+  function renderInfo(contact) {
+    if (!infoBody) return;
+    infoBody.innerHTML = "";
+    if (!contact) {
+      const empty = document.createElement("div");
+      empty.className = "info-empty";
+      empty.textContent = "Pilih percakapan untuk melihat detail pelanggan, saluran asal, dan profil User Agent-nya.";
+      infoBody.appendChild(empty);
+      return;
+    }
+    const avatar = document.createElement("div");
+    avatar.className = "avatar info-avatar";
+    avatar.style.background = contact.color;
+    avatar.textContent = initials(contact.name);
+    const name = document.createElement("div");
+    name.className = "info-name";
+    name.textContent = contact.name;
+    const status = document.createElement("div");
+    status.className = "info-status";
+    status.textContent = contact.status || "";
+    infoBody.append(avatar, name, status);
+    const rows = [
+      ["Saluran asal", null],
+      ["Label", contact.tag || "—"],
+      ["Jumlah pesan", String(contact.messages.length)],
+      ["User Agent", "🌐 " + uaLabel(contact)]
+    ];
+    rows.forEach(([label, value]) => {
+      const row = document.createElement("div");
+      row.className = "info-row";
+      const l = document.createElement("span");
+      l.className = "info-row-label";
+      l.textContent = label;
+      row.appendChild(l);
+      if (value === null) row.appendChild(channelChipEl(contact));
+      else {
+        const v = document.createElement("span");
+        v.className = "info-row-value";
+        v.textContent = value;
+        if (label === "User Agent") v.title = contact.userAgent || "";
+        row.appendChild(v);
+      }
+      infoBody.appendChild(row);
+    });
+    const note = document.createElement("div");
+    note.className = "info-note";
+    note.textContent = "🧪 Data contoh tampilan omnichannel — belum tersambung akun " +
+      channelLabel(contact) + " asli, balasan hanya tersimpan lokal.";
+    infoBody.appendChild(note);
+  }
+
   function clearChatArea() {
     activeId = null;
     cancelEdit();
@@ -301,11 +487,16 @@
     chatStatus.textContent = "";
     chatUA.textContent = "";
     chatUA.title = "";
+    chatChannel.hidden = true;
+    chatChannel.innerHTML = "";
+    messageInput.placeholder = "Ketik pesan";
+    sendBtn.style.background = "";
+    renderInfo(null);
     messagesEl.innerHTML = "";
     const empty = document.createElement("div");
     empty.className = "empty-chat";
     empty.textContent = CONTACTS.length
-      ? "Pilih percakapan di sebelah kiri untuk mulai chat."
+      ? "Pilih percakapan di sebelah kiri untuk mulai membalas. Saring per saluran lewat panel saluran."
       : "Belum ada chat. Tekan tombol hijau ＋ Tambah di atas daftar chat untuk menambah kontak.";
     messagesEl.appendChild(empty);
     app.classList.remove("chat-open");
@@ -326,6 +517,8 @@
     if (!window.confirm("Kosongkan semua chat? Semua kontak, percakapan, dan chat terhapus akan dihilangkan.")) return;
     CONTACTS.length = 0;
     deletedChats.length = 0;
+    omniSeeded = true; // data contoh tidak dimunculkan lagi setelah dikosongkan
+    activeChannel = "all";
     saveData();
     clearChatArea();
     renderChatList(searchInput.value);
@@ -403,7 +596,8 @@
     messagesEl.innerHTML = "";
     const note = document.createElement("div");
     note.className = "encryption-note";
-    note.textContent = "🔒 Pesan di ChatgenZ hanya simulasi lokal di browser kamu. Tidak ada data yang dikirim ke server mana pun.";
+    note.textContent = "🧪 Tampilan contoh omnichannel via " + channelLabel(contact) +
+      " — belum tersambung akun asli. Pesan hanya simulasi lokal di browser kamu.";
     messagesEl.appendChild(note);
 
     if (!contact.messages.length) {
@@ -445,7 +639,15 @@
     chatAvatar.style.background = contact.color;
     chatName.textContent = contact.name;
     chatStatus.textContent = contact.status;
+    chatChannel.innerHTML = "";
+    chatChannel.appendChild(channelChipEl(contact).firstChild);
+    chatChannel.appendChild(document.createTextNode(channelLabel(contact)));
+    chatChannel.style.background = CHANNELS[channelOf(contact)].color;
+    chatChannel.hidden = false;
+    messageInput.placeholder = "Balas via " + channelLabel(contact) + "…";
+    sendBtn.style.background = CHANNELS[channelOf(contact)].color;
     ensureUA(contact);
+    renderInfo(contact);
     chatUA.textContent = "🌐 " + uaLabel(contact);
     chatUA.title = contact.userAgent;
     saveData();
@@ -478,6 +680,7 @@
     const msg = { from: "me", text, time: nowTime(), date: "Hari ini", read: false };
     contact.messages.push(msg);
     saveData();
+    renderInfo(contact);
     renderMessages(contact);
     renderChatList(searchInput.value);
   }
@@ -534,6 +737,20 @@
     emojiLabel.appendChild(emojiInput);
     row.append(statusLabel, emojiLabel);
 
+    // Pilihan saluran asal kontak baru.
+    const channelLabelEl = document.createElement("label");
+    channelLabelEl.textContent = "Saluran";
+    const channelSelect = document.createElement("select");
+    channelSelect.id = "channelSelect";
+    CHANNEL_KEYS.forEach(k => {
+      const opt = document.createElement("option");
+      opt.value = k;
+      opt.textContent = CHANNELS[k].label;
+      channelSelect.appendChild(opt);
+    });
+    if (activeChannel !== "all") channelSelect.value = activeChannel;
+    channelLabelEl.appendChild(channelSelect);
+
     // Pilihan User Agent profil Chrome, jelas terlihat di form Tambah.
     const uaLabelEl = document.createElement("label");
     uaLabelEl.textContent = "User Agent profil Chrome";
@@ -573,7 +790,7 @@
     saveBtn.textContent = "＋ Tambah kontak";
     actions.append(cancelBtn, saveBtn);
 
-    form.append(nameLabel, row, uaLabelEl, uaPreview, actions);
+    form.append(nameLabel, row, channelLabelEl, uaLabelEl, uaPreview, actions);
     form.addEventListener("submit", e => {
       e.preventDefault();
       const baseName = nameInput.value.trim();
@@ -585,6 +802,7 @@
         name: emoji ? baseName + " " + emoji : baseName,
         color: AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)],
         status: statusInput.value.trim() || "online",
+        channel: channelSelect.value,
         unread: 0,
         userAgent: uaProfile.ua,
         uaLabel: uaProfile.label,
@@ -642,11 +860,14 @@
       const preview = document.createElement("div");
       preview.className = "trash-preview";
       preview.textContent = previewText(lastMessage(contact));
+      const ch = document.createElement("div");
+      ch.className = "trash-channel";
+      ch.appendChild(channelChipEl(contact));
       const ua = document.createElement("div");
       ua.className = "trash-ua";
       ua.textContent = "🌐 " + uaLabel(contact);
       ua.title = contact.userAgent || "";
-      info.append(name, preview, ua);
+      info.append(name, preview, ch, ua);
       const actions = document.createElement("div");
       actions.className = "trash-actions";
       const restoreBtn = document.createElement("button");
@@ -680,6 +901,9 @@
     const status = document.createElement("div");
     status.className = "contact-info-status";
     status.textContent = contact.status;
+    const channelLine = document.createElement("div");
+    channelLine.className = "contact-info-channel";
+    channelLine.appendChild(channelChipEl(contact));
     const uaTitle = document.createElement("div");
     uaTitle.className = "contact-info-ua-title";
     uaTitle.textContent = "🌐 User Agent profil Chrome — " + uaLabel(contact);
@@ -699,7 +923,7 @@
     const note = document.createElement("div");
     note.className = "contact-info-note";
     note.textContent = "User Agent ini melekat dan tersimpan pada chat ini, tidak berubah tiap dibuka.";
-    box.append(name, status, uaTitle, uaText, copyBtn, note);
+    box.append(name, status, channelLine, uaTitle, uaText, copyBtn, note);
     modalBody.appendChild(box);
   }
   [chatAvatar, chatName, chatStatus, chatUA].forEach(el => {

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ChatgenZ</title>
+<title>ChatgenZ Omnichannel</title>
 <script>
 // Teruskan penanda versi (?v=...) ke CSS/JS agar klik Update benar-benar
 // mengambil file baru, bukan salinan lama dari cache browser.
@@ -17,11 +17,38 @@ document.write('<link rel="stylesheet" href="css/style.css' + chatgenzQ + '">');
 </head>
 <body>
 <div class="app" id="app">
-  <!-- Sidebar -->
+  <!-- Rail saluran: filter omnichannel -->
+  <aside class="channel-rail" aria-label="Filter saluran">
+    <div class="rail-brand">
+      <div class="rail-logo">💬</div>
+      <div class="rail-brand-text">
+        <div class="rail-brand-name">ChatgenZ</div>
+        <div class="rail-brand-sub">Omnichannel</div>
+      </div>
+    </div>
+    <div class="rail-section-label">Saluran</div>
+    <nav class="channel-filters" id="channelFilters" aria-label="Filter per saluran"></nav>
+    <div class="rail-demo-note">
+      🧪 <strong>Tampilan contoh.</strong><br>
+      Belum tersambung ke akun WhatsApp, Instagram, Facebook, Telegram, Email, atau Live Chat asli.
+    </div>
+    <div class="rail-user">
+      <div class="avatar avatar-me" title="Profil saya">N</div>
+      <div class="rail-user-text">
+        <div class="rail-user-name">Noah</div>
+        <div class="rail-user-role">Admin toko</div>
+      </div>
+      <span class="online-dot" title="Online"></span>
+    </div>
+  </aside>
+
+  <!-- Sidebar daftar chat -->
   <aside class="sidebar" id="sidebar">
     <header class="sidebar-header">
-      <div class="avatar avatar-me" title="Profil saya">N</div>
-      <div class="sidebar-title">ChatgenZ</div>
+      <div class="sidebar-title-wrap">
+        <div class="sidebar-title">Inbox</div>
+        <div class="sidebar-subtitle" id="inboxStats">Semua saluran</div>
+      </div>
       <button type="button" class="update-btn" id="updateBtn" title="Periksa update">🔄 Update</button>
       <div class="header-actions">
         <button type="button" class="add-contact-btn" id="newChatBtn" title="Tambah kontak baru" aria-label="Tambah kontak baru">＋ Tambah</button>
@@ -30,9 +57,10 @@ document.write('<link rel="stylesheet" href="css/style.css' + chatgenzQ + '">');
     </header>
     <div class="search-box">
       <span class="search-icon">🔍</span>
-      <input type="text" id="searchInput" placeholder="Cari atau mulai chat baru" autocomplete="off">
+      <input type="text" id="searchInput" placeholder="Cari nama, pesan, atau saluran…" autocomplete="off">
     </div>
     <nav class="chat-list" id="chatList" aria-label="Daftar chat"></nav>
+    <footer class="sidebar-footer">Data contoh tersimpan lokal di browser ini.</footer>
   </aside>
 
   <!-- Area chat -->
@@ -41,7 +69,10 @@ document.write('<link rel="stylesheet" href="css/style.css' + chatgenzQ + '">');
       <button class="icon-btn back-btn" id="backBtn" aria-label="Kembali">←</button>
       <div class="avatar" id="chatAvatar">?</div>
       <div class="chat-header-info">
-        <div class="chat-header-name" id="chatName">Pilih chat</div>
+        <div class="chat-header-name-row">
+          <span class="chat-header-name" id="chatName">Pilih chat</span>
+          <span class="channel-chip" id="chatChannel" hidden></span>
+        </div>
         <div class="chat-header-status" id="chatStatus"></div>
         <div class="chat-header-ua" id="chatUA" title=""></div>
       </div>
@@ -67,6 +98,12 @@ document.write('<link rel="stylesheet" href="css/style.css' + chatgenzQ + '">');
     </footer>
     <div class="emoji-picker" id="emojiPicker" hidden></div>
   </main>
+
+  <!-- Panel detail pelanggan -->
+  <aside class="info-panel" id="infoPanel" aria-label="Detail pelanggan">
+    <div class="info-panel-title">Detail pelanggan</div>
+    <div id="infoBody"></div>
+  </aside>
 </div>
 
 <!-- Modal: tambah kontak & chat terhapus -->
