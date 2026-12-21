@@ -40,6 +40,12 @@
   const desktopModeBtn = document.getElementById("desktopModeBtn");
   const viewportMeta = document.getElementById("viewportMeta");
   const waWebBtn = document.getElementById("waWebBtn");
+  const waWebPanel = document.getElementById("waWebPanel");
+  const waWebPanelTitle = document.getElementById("waWebPanelTitle");
+  const waWebPanelNote = document.getElementById("waWebPanelNote");
+  const waWebFrame = document.getElementById("waWebFrame");
+  const waWebPanelCloseBtn = document.getElementById("waWebPanelCloseBtn");
+  const waWebWindowBtn = document.getElementById("waWebWindowBtn");
   const attachBtn = document.getElementById("attachBtn");
   const fileInput = document.getElementById("fileInput");
   const voiceBtn = document.getElementById("voiceBtn");
@@ -85,17 +91,47 @@
     applyDesktopMode(on);
   });
 
-  // ---------- WhatsApp Web resmi di jendela berdampingan ----------
-  // WhatsApp memblokir penempelan WhatsApp Web (iframe) di halaman
-  // lain, jadi tidak ada panel pinggir. Tombolnya langsung membuka
-  // jendela separuh layar di pinggir kanan untuk Meta AI dan fitur
-  // resmi satu akun; dashboard tetap terbuka di belakangnya.
-  if (waWebBtn) waWebBtn.addEventListener("click", () => {
+  // ---------- Panel pinggir WhatsApp Web resmi ----------
+  // Tampilan utama hanya rail dashboard kiri + panel ini di pinggir
+  // kanan; daftar Inbox tengah dan area chat dashboard tidak
+  // ditampilkan. Klik nama akun memunculkan panel untuk akun itu.
+  // WhatsApp dapat memblokir penempelan iframe sehingga panel kosong;
+  // tombol cadangan membuka jendela separuh layar di pinggir kanan.
+  let waWebPanelAccount = null;
+  function openWaWebPanel(accountName) {
+    app.classList.remove("ai-open", "chat-open");
+    if (waWebPanel) waWebPanel.hidden = false;
+    if (accountName) waWebPanelAccount = accountName;
+    if (waWebPanelTitle) {
+      waWebPanelTitle.textContent = "🌐 WhatsApp Web resmi" +
+        (waWebPanelAccount ? " — " + waWebPanelAccount : "");
+    }
+    if (waWebPanelNote) {
+      waWebPanelNote.textContent = waWebPanelAccount
+        ? "Untuk akun " + waWebPanelAccount + ": scan QR nomor " +
+          waWebPanelAccount + " di WhatsApp Web ini. WhatsApp Web tidak " +
+          "bisa memilih akun otomatis, dan WhatsApp dapat memblokir " +
+          "penempelannya di panel ini."
+        : "Klik nama akun WhatsApp di kiri, lalu scan QR nomor akun itu " +
+          "di WhatsApp Web ini. WhatsApp Web tidak bisa memilih akun " +
+          "otomatis, dan WhatsApp dapat memblokir penempelannya di panel ini.";
+    }
+    // Muat ulang iframe tiap akun dipilih agar QR/akunnya segar.
+    if (waWebFrame && accountName) {
+      waWebFrame.src = "https://web.whatsapp.com";
+    }
+  }
+  function openWaWebWindow() {
     const w = Math.max(420, Math.floor(window.screen.availWidth / 2));
     const win = window.open("https://web.whatsapp.com", "chatgenzWaWeb",
       "width=" + w + ",height=" + window.screen.availHeight +
       ",left=" + (window.screen.availWidth - w) + ",top=0");
     if (win) win.focus();
+  }
+  if (waWebBtn) waWebBtn.addEventListener("click", () => openWaWebPanel(null));
+  if (waWebWindowBtn) waWebWindowBtn.addEventListener("click", openWaWebWindow);
+  if (waWebPanelCloseBtn) waWebPanelCloseBtn.addEventListener("click", () => {
+    if (waWebPanel) waWebPanel.hidden = true;
   });
   // ---------- Akun WhatsApp asli ----------
   // Bawaan Marketing/Desain/Toko/Engineer, bisa diedit namanya,
@@ -354,7 +390,8 @@
     accountFiltersEl.innerHTML = "";
     const items = [{ id: "all", name: "Semua akun WA" }].concat(WA_ACCOUNTS);
     items.forEach(it => {
-      // Baris akun: ikon dan nama akun sama-sama filter Inbox akun itu.
+      // Baris akun: ikon filter akun itu; nama akun memunculkan
+      // WhatsApp Web resmi di panel pinggir kanan.
       const row = document.createElement("div");
       row.className = "channel-filter account-filter-row" +
         (activeAccount === it.id ? " active" : "");
@@ -380,13 +417,15 @@
       label.className = "channel-filter-label account-filter-label-btn";
       label.textContent = it.name;
       label.title = it.id === "all"
-        ? "Tampilkan semua akun WhatsApp di Inbox"
-        : "Tampilkan chat akun " + it.name + " di Inbox";
+        ? "Munculkan WhatsApp Web resmi di panel pinggir kanan"
+        : "Munculkan WhatsApp Web resmi akun " + it.name +
+          " di panel pinggir kanan";
       label.setAttribute("aria-pressed", activeAccount === it.id ? "true" : "false");
       label.addEventListener("click", () => {
         activeAccount = it.id;
         if (it.id !== "all") activeChannel = "whatsapp";
         renderChatList(searchInput.value);
+        openWaWebPanel(it.id === "all" ? null : it.name);
       });
       row.appendChild(label);
       const chats = CONTACTS.filter(c => c.waAccountId && (it.id === "all" || c.waAccountId === it.id));
@@ -1742,7 +1781,10 @@
     if (e.key === "Enter") sendMessage();
   });
   searchInput.addEventListener("input", () => renderChatList(searchInput.value));
-  backBtn.addEventListener("click", () => app.classList.remove("chat-open"));
+  backBtn.addEventListener("click", () => {
+    app.classList.remove("chat-open", "ai-open");
+    if (waWebPanel) waWebPanel.hidden = false;
+  });
   cancelEditBtn.addEventListener("click", () => { cancelEdit(); messageInput.focus(); });
   messageInput.addEventListener("keydown", e => {
     if (e.key === "Escape" && editingMsg) cancelEdit();
@@ -1963,6 +2005,9 @@
     activeAccount = "all";
     saveData();
     renderChatList(searchInput.value);
+    // Chat AI satu-satunya yang membuka area chat; tampilan utama
+    // tetap rail kiri + panel WhatsApp Web resmi kanan.
+    app.classList.add("ai-open");
     openChat(contact.id);
   });
 

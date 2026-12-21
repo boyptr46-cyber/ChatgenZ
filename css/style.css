@@ -737,3 +737,52 @@ html.desktop-mode .rail-demo-note { font-size: 11px; padding: 8px 9px; }
   .channel-rail { width: 184px; padding: 14px 10px 10px; }
   .sidebar { width: 300px; max-width: 32%; min-width: 240px; }
 }
+
+/* ---------- Rail kiri + panel WhatsApp Web resmi kanan ----------
+   Koreksi Noah dari screenshot dicoret oranye: daftar Inbox chat di
+   tengah dihapus dari tampilan. Yang tetap ada hanya dashboard rail
+   kiri dan panel WhatsApp Web resmi di pinggir kanan. Area chat
+   dashboard tidak ditampilkan, kecuali Chat AI dibuka sendiri.
+   Tombol Update tetap di rail dashboard, tidak dipindah. */
+.sidebar, .info-panel { display: none !important; }
+.chat-area { display: none !important; }
+.app.ai-open .chat-area { display: flex !important; flex: 1 1 auto; min-width: 0; }
+.app.ai-open .wa-web-panel { display: none !important; }
+.wa-web-panel {
+  flex: 1 1 auto; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column;
+  background: #f0f2f5; border-left: 1px solid var(--wa-border);
+}
+.wa-web-panel[hidden] { display: none !important; }
+.wa-web-panel-header {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 14px; min-height: 52px;
+  background: #111b21; color: #e9edef;
+}
+.wa-web-panel-title { flex: 1; min-width: 0; font-weight: 800; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wa-web-panel-close { color: #e9edef; flex-shrink: 0; }
+.wa-web-panel-close:hover { background: rgba(255,255,255,.12); }
+.wa-web-panel-note {
+  padding: 9px 14px; font-size: 12.5px; line-height: 1.5;
+  background: #fdf3c6; color: #6b5d1f; border-bottom: 1px solid #e9d98a;
+}
+.wa-web-frame { flex: 1 1 auto; width: 100%; min-height: 0; border: 0; background: #fff; }
+.wa-web-panel-footer {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 14px; font-size: 12.5px; line-height: 1.5; color: #54656f;
+  background: #fbfcfd; border-top: 1px solid var(--wa-border);
+}
+.wa-web-window-btn {
+  width: 100%; padding: 11px 12px; border: 0; border-radius: 10px; cursor: pointer;
+  background: #25d366; color: #07301b; font-size: 13.5px; font-weight: 800;
+}
+.wa-web-window-btn:hover { background: #1fbd5a; }
+/* Mode desktop di HP: rail tetap kiri, panel kanan sisa lebar. */
+html.desktop-mode .wa-web-panel { flex: 1 1 auto; min-width: 0; }
+/* HP biasa: rail strip atas, panel kanan mengisi sisa layar. */
+@media (max-width: 900px) {
+  .wa-web-panel { flex: 1 1 auto; width: 100%; border-left: none; }
+  .app.ai-open .chat-area { width: 100%; }
+  .app.chat-open .channel-rail { display: flex; }
+}
+.app.ai-open .back-btn { display: flex; }

@@ -55,13 +55,13 @@ document.write('<link rel="stylesheet" href="css/style.css' + chatgenzQ + '">');
     <button type="button" class="phone-access-btn" id="phoneAccessBtn">📱 Buka di HP (QR)</button>
     <button type="button" class="ai-chat-btn" id="aiChatBtn">🤖 Chat AI</button>
     <button type="button" class="ai-settings-btn" id="aiSettingsBtn">⚙️ Pengaturan AI</button>
-    <button type="button" class="wa-web-btn" id="waWebBtn" title="Buka WhatsApp Web resmi di jendela berdampingan untuk Meta AI dan fitur resmi (satu akun, scan QR di sana). Dashboard ini tetap untuk empat akun.">🌐 WhatsApp Web resmi ↗</button>
+    <button type="button" class="wa-web-btn" id="waWebBtn" title="Munculkan WhatsApp Web resmi di panel pinggir kanan dashboard untuk Meta AI dan fitur resmi (satu akun, scan QR di sana).">🌐 WhatsApp Web resmi</button>
     <button type="button" class="desktop-mode-btn" id="desktopModeBtn" aria-pressed="false" title="Paksa tampilan lebar seperti PC walau dibuka di HP Android. Klik lagi untuk kembali ke tampilan HP.">🖥️ Mode desktop: Mati</button>
     <button type="button" class="update-btn rail-update-btn" id="updateBtn" title="Klik untuk cek update sekarang ke GitHub; bila ada versi baru langsung diupdate">🔄 Cek update</button>
     <span class="version-label rail-version-label" id="versionLabel" title="Commit yang terpasang di perangkat ini"></span>
     <div class="rail-demo-note">
       📱 <strong>WhatsApp akun asli</strong> lewat panel Akun WhatsApp (scan QR).<br>
-      🌐 <strong>WhatsApp Web resmi</strong> untuk Meta AI &amp; fitur resmi: satu akun, scan QR di sana, terbuka di jendela berdampingan. Klik <strong>nama akun WhatsApp</strong> untuk memfilter Inbox akun itu. Dashboard ini tetap empat akun.<br>
+      🌐 <strong>WhatsApp Web resmi</strong> untuk Meta AI &amp; fitur resmi: satu akun, scan QR di sana. Klik <strong>nama akun WhatsApp</strong> untuk memunculkannya di panel pinggir kanan. Daftar Inbox dan area chat dashboard tidak ditampilkan.<br>
       🖥️ <strong>Mode desktop</strong> memaksa tampilan lebar seperti PC di HP; klik lagi untuk tampilan HP.<br>
       Saluran lain masih tampilan contoh, belum tersambung akun asli.
     </div>
@@ -140,6 +140,22 @@ document.write('<link rel="stylesheet" href="css/style.css' + chatgenzQ + '">');
   <aside class="info-panel" id="infoPanel" aria-label="Detail pelanggan">
     <div class="info-panel-title">Detail pelanggan</div>
     <div id="infoBody"></div>
+  </aside>
+
+  <!-- Panel pinggir kanan: WhatsApp Web resmi.
+       Tampilan utama hanya rail dashboard kiri + panel ini; daftar
+       Inbox tengah dan area chat dashboard tidak ditampilkan. -->
+  <aside class="wa-web-panel" id="waWebPanel" aria-label="WhatsApp Web resmi">
+    <header class="wa-web-panel-header">
+      <span class="wa-web-panel-title" id="waWebPanelTitle">🌐 WhatsApp Web resmi</span>
+      <button type="button" class="icon-btn wa-web-panel-close" id="waWebPanelCloseBtn" title="Tutup panel WhatsApp Web resmi" aria-label="Tutup panel WhatsApp Web resmi">✕</button>
+    </header>
+    <div class="wa-web-panel-note" id="waWebPanelNote">Klik nama akun WhatsApp di kiri, lalu scan QR nomor akun itu di WhatsApp Web ini. WhatsApp Web tidak bisa memilih akun otomatis, dan WhatsApp dapat memblokir penempelannya di panel ini.</div>
+    <iframe class="wa-web-frame" id="waWebFrame" title="WhatsApp Web resmi" src="https://web.whatsapp.com" referrerpolicy="no-referrer"></iframe>
+    <footer class="wa-web-panel-footer">
+      <span>Bila panel di atas kosong, WhatsApp memblokir penempelan WhatsApp Web di dalam halaman lain.</span>
+      <button type="button" class="wa-web-window-btn" id="waWebWindowBtn">Buka di jendela berdampingan ↗</button>
+    </footer>
   </aside>
 </div>
 
