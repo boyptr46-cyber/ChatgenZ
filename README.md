@@ -2,7 +2,7 @@
 
 Aplikasi chat web dengan tampilan mirip WhatsApp, dibangun dengan HTML, CSS, dan JavaScript murni — tanpa framework dan tanpa build step.
 
-> Catatan: ini simulasi tampilan dan interaksi di sisi browser. Pesan tidak dikirim ke server mana pun dan kontak tidak membalas otomatis. Semua nama dan percakapan contoh bersifat fiktif.
+> Catatan: ini simulasi tampilan dan interaksi di sisi browser. Pesan tidak dikirim ke server mana pun dan kontak tidak membalas otomatis. Aplikasi mulai dengan daftar chat kosong; kontak ditambahkan sendiri lewat tombol hijau "＋ Tambah".
 
 ## Fitur
 
@@ -14,8 +14,9 @@ Aplikasi chat web dengan tampilan mirip WhatsApp, dibangun dengan HTML, CSS, dan
 - Edit pesan terkirim (tombol ✏️ pada bubble), link dalam pesan otomatis bisa diklik
 - Hapus pesan (tombol 🗑️ pada bubble masuk/keluar) — diganti penanda "🚫 Pesan ini telah dihapus" seperti WhatsApp, dan bisa dipulihkan dengan tombol ↩️ pada bubble-nya
 - Hapus percakapan (tombol 🗑️ pada daftar chat atau menu ⋮ di header chat) — pindah ke "Chat terhapus" di menu ⋮, bisa dipulihkan satu per satu atau dihapus permanen
-- Tambah kontak baru lewat tombol "＋ Kontak" (nama, status dan emoji opsional), langsung bisa dibuka untuk menulis pesan
-- Reset data contoh lewat menu ⋮ untuk mengembalikan semua kontak contoh seperti awal
+- Daftar chat mulai kosong, tanpa kontak contoh. Tombol hijau "＋ Tambah" di header daftar chat selalu terlihat untuk menambah kontak baru (nama, status dan emoji opsional)
+- Menu ⋮ → "Kosongkan semua chat" untuk kembali ke keadaan awal kosong
+- Tombol hapus 🗑️ selalu terlihat jelas pada tiap item daftar chat, tidak perlu hover
 - Tombol Update abu-abu yang berubah kuning cerah bila ada versi baru di GitHub
 - Tombol emoji dengan pemilih emoji, tombol lampiran
 - Responsif: di layar kecil daftar chat dan ruang chat bergantian dengan tombol kembali
@@ -39,6 +40,6 @@ Untuk hosting, repo ini bisa langsung diterbitkan lewat GitHub Pages (Settings �
 ```
 index.html      # kerangka halaman
 css/style.css   # seluruh tampilan
-js/data.js      # data kontak & percakapan contoh (fiktif)
+js/data.js      # daftar kontak awal (kosong)
 js/app.js       # logika interaksi chat
 ```

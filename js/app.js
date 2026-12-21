@@ -25,9 +25,6 @@
   const modalBody = document.getElementById("modalBody");
   const modalCloseBtn = document.getElementById("modalCloseBtn");
 
-  // Salinan data awal untuk "Reset data contoh".
-  const INITIAL_CONTACTS = JSON.parse(JSON.stringify(CONTACTS));
-
   let activeId = null;
   let editingMsg = null;
   // Percakapan yang dihapus menunggu di sini, bisa dipulihkan satu per satu.
@@ -63,7 +60,7 @@
     if (!visible.length) {
       chatList.innerHTML = CONTACTS.length
         ? '<div class="empty-list">Tidak ada chat yang cocok.</div>'
-        : '<div class="empty-list">Belum ada percakapan.<br>Tekan tombol "＋ Kontak" untuk menambah, atau buka menu ⋮ → "Chat terhapus" untuk memulihkan.</div>';
+        : '<div class="empty-list">Belum ada chat.<br>Tekan tombol hijau <strong>＋ Tambah</strong> di atas untuk menambah kontak, atau buka menu ⋮ → "Chat terhapus" untuk memulihkan.</div>';
       return;
     }
 
@@ -209,7 +206,9 @@
     messagesEl.innerHTML = "";
     const empty = document.createElement("div");
     empty.className = "empty-chat";
-    empty.textContent = "Pilih percakapan di sebelah kiri untuk mulai chat.";
+    empty.textContent = CONTACTS.length
+      ? "Pilih percakapan di sebelah kiri untuk mulai chat."
+      : "Belum ada chat. Tekan tombol hijau ＋ Tambah di atas daftar chat untuk menambah kontak.";
     messagesEl.appendChild(empty);
     app.classList.remove("chat-open");
   }
@@ -223,14 +222,13 @@
     renderChatList(searchInput.value);
   }
 
+  // Kosongkan semua chat: kembali ke keadaan awal tanpa kontak.
   function resetData() {
-    if (!window.confirm("Reset data contoh? Semua perubahan dan penghapusan akan dikembalikan seperti awal.")) return;
+    if (!window.confirm("Kosongkan semua chat? Semua kontak, percakapan, dan chat terhapus akan dihilangkan.")) return;
     CONTACTS.length = 0;
     deletedChats.length = 0;
-    JSON.parse(JSON.stringify(INITIAL_CONTACTS)).forEach(c => CONTACTS.push(c));
     clearChatArea();
     renderChatList(searchInput.value);
-    if (window.innerWidth > 900 && CONTACTS.length) openChat(CONTACTS[0].id);
   }
 
   function bubbleEl(msg, contact) {
@@ -600,7 +598,7 @@
     showMenu(sidebarMenuBtn, [
       { label: "＋ Tambah kontak baru", action: showAddContact },
       { label: "🗑️ Chat terhapus" + (deletedChats.length ? " (" + deletedChats.length + ")" : ""), action: showDeletedChats },
-      { label: "↺ Reset data contoh", action: resetData }
+      { label: "↺ Kosongkan semua chat", action: resetData }
     ]);
   });
   chatMenuBtn.addEventListener("click", () => {
@@ -612,7 +610,7 @@
     items.push(
       { label: "＋ Tambah kontak baru", action: showAddContact },
       { label: "🗑️ Chat terhapus" + (deletedChats.length ? " (" + deletedChats.length + ")" : ""), action: showDeletedChats },
-      { label: "↺ Reset data contoh", action: resetData }
+      { label: "↺ Kosongkan semua chat", action: resetData }
     );
     showMenu(chatMenuBtn, items);
   });
@@ -669,4 +667,5 @@
   // ---------- Mulai ----------
   renderChatList("");
   if (window.innerWidth > 900 && CONTACTS.length) openChat(CONTACTS[0].id);
+  else clearChatArea();
 })();
