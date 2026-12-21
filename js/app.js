@@ -1619,18 +1619,19 @@
       try {
         if (!m || !m.accountId || !m.jid || typeof m.text !== "string") return;
         m.jid = normalizeWaJid(m.jid);
-        // Pilihan manual Noah: mode normal hanya menampilkan
-        // percakapan yang ia tandai untuk akun itu. Percakapan lain
-        // tetap ada di mode manual mentah, tidak mengotori Inbox.
+        // Semua percakapan personal otomatis tampil di Inbox, terpisah
+        // per akun. Pilihan manual hanya penanda nama/alamat yang benar
+        // untuk percakapan itu; ia TIDAK menyembunyikan percakapan lain.
         const manualDef = WA_ACCOUNTS.find(a => a.id === m.accountId);
         const manual = manualDef && manualDef.manualPeer;
-        if (manual) {
+        if (manual && manual.name && !m.fromMe) {
           const manualAddrs = new Set([manual.remoteJid, manual.peerJid,
             ...(manual.aliases || [])].map(normalizeWaJid).filter(Boolean));
           const msgAddrs = [m.jid, m.peerJid, m.remoteJid, ...(m.aliases || [])]
             .map(normalizeWaJid).filter(Boolean);
-          if (!msgAddrs.some(a => manualAddrs.has(a))) return;
-          if (!m.fromMe && manual.name) m.pushName = m.pushName || manual.name;
+          if (msgAddrs.some(a => manualAddrs.has(a))) {
+            m.pushName = m.pushName || manual.name;
+          }
         }
         // Percakapan yang sama bisa dikenal sebagai @lid di kontak lama
         // dan nomor telepon di pesan baru (atau sebaliknya): cocokkan
@@ -1942,8 +1943,8 @@
     const intro = document.createElement("div");
     intro.className = "wa-account-phone";
     intro.textContent = "Semua percakapan yang diterima bridge untuk akun " + acc.name +
-      ", apa adanya tanpa digabung/dibuang. Pilih percakapan yang benar; " +
-      "setelah dipilih Inbox normal hanya menampilkan percakapan itu untuk akun ini.";
+      ", apa adanya tanpa digabung/dibuang. Semua percakapan personal " +
+      "otomatis tampil di Inbox; pilihan manual hanya menandai nama/alamat yang benar.";
     modalBody.appendChild(intro);
     const wrap = document.createElement("div");
     wrap.textContent = "Memuat…";
@@ -2015,8 +2016,8 @@
             })
           }).then(() => refreshWaAccounts())
             .then(() => {
-              // Mode normal bersih: buang kontak akun ini, bangun
-              // ulang hanya dari percakapan pilihan manual.
+              // Bangun ulang kontak akun ini dari semua percakapan
+              // tersimpan; pilihan manual hanya penanda nama/alamat.
               purgeWaAccountContacts(acc.id);
               waLastSeq = 0;
               waBaselineSeq = null;
@@ -2024,7 +2025,7 @@
             })
             .then(() => {
               window.alert("Pilihan manual tersimpan untuk akun " + acc.name +
-                ". Inbox sekarang hanya menampilkan percakapan itu.");
+                ". Semua percakapan personal tetap tampil otomatis di Inbox.");
               closeModal();
             })
             .catch(err => {
@@ -2201,7 +2202,8 @@
           man.textContent = "✓ Pilihan manual: " +
             (acc.manualPeer.name || "percakapan terpilih") + " · " +
             maskedWaJid(acc.manualPeer.peerJid) +
-            " — Inbox normal hanya menampilkan percakapan ini untuk akun " + acc.name + ".";
+            " — penanda nama/alamat; semua percakapan personal akun " + acc.name +
+            " tetap tampil otomatis di Inbox.";
           card.appendChild(man);
         }
         if (Array.isArray(acc.conversations) && acc.conversations.length) {
@@ -2316,7 +2318,7 @@
           clearManualBtn.textContent = "Hapus pilihan manual";
           clearManualBtn.addEventListener("click", () => {
             if (!window.confirm("Hapus pilihan manual akun " + acc.name +
-              "? Inbox kembali menampilkan semua percakapan akun ini.")) return;
+              "? Semua percakapan personal tetap tampil di Inbox; hanya penanda nama/alamatnya yang dihapus.")) return;
             waFetch("/accounts/" + acc.id + "/manual-peer", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
