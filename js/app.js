@@ -54,7 +54,8 @@
       const parsed = JSON.parse(localStorage.getItem(WA_ACCOUNTS_KEY) || "null");
       if (Array.isArray(parsed) && parsed.length &&
           parsed.every(a => a && a.id && a.name)) {
-        return parsed.map(a => ({ id: String(a.id), name: String(a.name) }));
+        return parsed.map(a => ({ id: String(a.id), name: String(a.name),
+          phone: a.phone ? String(a.phone) : null }));
       }
     } catch (e) { /* pakai bawaan */ }
     return [
@@ -67,7 +68,7 @@
   // Samakan daftar akun + label chat dengan nama terbaru dari bridge.
   function syncWaAccounts(accounts) {
     if (!Array.isArray(accounts) || !accounts.length) return;
-    const next = accounts.map(a => ({ id: a.id, name: a.name }));
+    const next = accounts.map(a => ({ id: a.id, name: a.name, phone: a.phone || null }));
     const listChanged = JSON.stringify(next) !== JSON.stringify(WA_ACCOUNTS);
     WA_ACCOUNTS = next;
     try { localStorage.setItem(WA_ACCOUNTS_KEY, JSON.stringify(WA_ACCOUNTS)); } catch (e) { /* abaikan */ }
@@ -582,6 +583,7 @@
     const rows = [
       ["Saluran asal", null],
       ...(contact.waAccountName ? [["Akun WhatsApp", "📱 " + contact.waAccountName]] : []),
+      ...(contact.waJid ? [["Nomor tujuan", maskedWaDestination(contact)]] : []),
       ["Label", contact.tag || "—"],
       ["Jumlah pesan", String(contact.messages.length)],
       ["User Agent", "🌐 " + uaLabel(contact)]
@@ -607,7 +609,11 @@
     note.className = "info-note";
     note.textContent = contact.waJid
       ? "📱 Chat WhatsApp asli lewat akun " + contact.waAccountName +
-        ". Balasan terkirim dari nomor itu. Riwayat tersimpan lokal di PC ini."
+        ". Balasan dikirim ke " + maskedWaDestination(contact) +
+        (waDestinationIsOwn(contact) && !contact.waSelfChat
+          ? " — ⚠ itu nomor sendiri, minta dia kirim pesan baru dulu sebelum membalas."
+          : ".") +
+        " Riwayat tersimpan lokal di PC ini."
       : "🧪 Data contoh tampilan omnichannel — belum tersambung akun " +
         channelLabel(contact) + " asli, balasan hanya tersimpan lokal.";
     infoBody.appendChild(note);
@@ -864,7 +870,12 @@
       waFetch("/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ accountId: contact.waAccountId, jid: contact.waJid, text })
+        body: JSON.stringify({
+          accountId: contact.waAccountId,
+          jid: contact.waPeerJid || contact.waJid,
+          selfChat: contact.waSelfChat === true,
+          text
+        })
       }).then(data => {
         const idx = contact.messages.indexOf(pending);
         if (idx !== -1) contact.messages.splice(idx, 1);
@@ -1487,6 +1498,34 @@
     return String(d.getHours()).padStart(2, "0") + "." + String(d.getMinutes()).padStart(2, "0");
   }
 
+  // JID nomor akun WhatsApp sendiri, untuk menyaring alamat sendiri
+  // dari alias percakapan orang lain. Alamat sendiri yang ikut
+  // tersimpan adalah penyebab balasan terkirim ke nomor pribadi.
+  function ownWaJid(accountId) {
+    const def = WA_ACCOUNTS.find(a => a.id === accountId) ||
+      waAccountsState.find(a => a.id === accountId);
+    const digits = def && def.phone ? String(def.phone).replace(/\D/g, "") : "";
+    return digits ? digits + "@s.whatsapp.net" : null;
+  }
+  function waDestinationJid(contact) {
+    return normalizeWaJid(contact.waPeerJid || contact.waJid || "");
+  }
+  function waDestinationIsOwn(contact) {
+    const own = ownWaJid(contact.waAccountId);
+    return !!own && waDestinationJid(contact) === own;
+  }
+  // Nomor tujuan ringkas tersamar: cukup dikenali Noah sebagai nomor
+  // dia, bukan nomor sendiri, tanpa menampilkan nomor penuh.
+  function maskedWaDestination(contact) {
+    const jid = waDestinationJid(contact);
+    const user = jid.split("@")[0] || "";
+    if (jid.endsWith("@lid")) {
+      return "Alamat tersembunyi WhatsApp •••" + user.slice(-4);
+    }
+    if (!user) return "—";
+    return "+" + user.slice(0, 2) + "•••" + user.slice(-4);
+  }
+
   // Gabungkan pesan dari jembatan WA ke daftar chat. Tiap percakapan
   // melekat pada akun asalnya, jadi topik tiap akun tidak tercampur.
   // baselineSeq: pesan dengan seq <= baseline adalah riwayat lama
@@ -1503,10 +1542,16 @@
         // dan nomor telepon di pesan baru (atau sebaliknya): cocokkan
         // lewat semua alias agar tidak jadi dua chat dan balasan tidak
         // ditolak guard bridge.
-        const aliasSet = new Set([m.jid, ...(m.aliases || [])].map(normalizeWaJid));
+        const ownJid = ownWaJid(m.accountId);
+        const aliasSet = new Set(
+          [m.jid, m.peerJid, ...(m.aliases || [])].map(normalizeWaJid)
+            .filter(a => a && (m.selfChat || a !== ownJid)));
         const sameWa = c => c.waAccountId === m.accountId && c.waJid &&
-          aliasSet.has(normalizeWaJid(c.waJid));
-        const contactId = "wa:" + m.accountId + ":" + m.jid;
+          (aliasSet.has(normalizeWaJid(c.waJid)) ||
+           (c.waPeerJid && aliasSet.has(normalizeWaJid(c.waPeerJid))));
+        const contactJid = [...aliasSet].find(a => a.endsWith("@s.whatsapp.net")) ||
+          normalizeWaJid(m.peerJid || "") || m.jid;
+        const contactId = "wa:" + m.accountId + ":" + contactJid;
         let contact = CONTACTS.find(c => c.id === contactId) || CONTACTS.find(sameWa);
         const inDeleted = !contact &&
           (deletedChats.find(c => c.id === contactId) || deletedChats.find(sameWa));
@@ -1524,6 +1569,8 @@
             waAccountId: m.accountId,
             waAccountName: accountName,
             waJid: m.jid,
+            waPeerJid: m.peerJid || null,
+            waSelfChat: m.selfChat === true,
             unread: 0,
             messages: []
           };
@@ -1535,10 +1582,21 @@
         contact.channel = "whatsapp";
         contact.waAccountId = m.accountId;
         contact.waAccountName = accountName;
-        // Simpan alamat nomor telepon bila dikenal; @lid hanya bila
-        // itu satu-satunya alamat percakapan ini.
-        const pnAlias = [...aliasSet].find(a => a.endsWith("@s.whatsapp.net"));
-        contact.waJid = pnAlias || m.jid;
+        // Alamat lawan bicara ditetapkan pesan MASUK; pesan keluar
+        // dari HP tidak menimpanya. Nomor akun sendiri tidak pernah
+        // dipilih sebagai alamat chat orang lain.
+        if (m.peerJid && (!m.fromMe || !contact.waPeerJid ||
+            normalizeWaJid(contact.waPeerJid) === ownJid)) {
+          contact.waPeerJid = normalizeWaJid(m.peerJid);
+        }
+        if (m.selfChat) contact.waSelfChat = true;
+        else if (contact.waPeerJid && normalizeWaJid(contact.waPeerJid) !== ownJid) {
+          contact.waSelfChat = false;
+        }
+        const pnAlias = [...aliasSet].find(a =>
+          a.endsWith("@s.whatsapp.net") && a !== ownJid);
+        contact.waJid = pnAlias ||
+          (m.jid !== ownJid ? m.jid : contact.waPeerJid) || m.jid;
         if (!m.fromMe && m.pushName &&
             (contact.name === waPhoneOf(m.jid) || contact.name === "Kontak WhatsApp")) {
           contact.name = m.pushName;

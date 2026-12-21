@@ -20,7 +20,7 @@ const path = require("path");
 
 const HOST = "127.0.0.1";
 const PORT = 1879;
-const BRIDGE_VERSION = 4;
+const BRIDGE_VERSION = 5;
 const SEND_TIMEOUT_MS = 30000; // batas menunggu konfirmasi server WA
 const SEND_READY_WAIT_MS = 12000; // batas menunggu socket reconnect
 const BASE_DIR = path.join(__dirname, "..");
@@ -118,7 +118,12 @@ function ensureState(a) {
       reconnectDelay: 3000,
       stats: { received: 0, imported: 0, skipped: 0, lastMessageAt: null, lastEventAt: null },
       contactNames: {}, // jid -> nama dari kontak/history sync
-      lidToPn: {} // jid @lid -> jid nomor telepon
+      lidToPn: {}, // jid @lid -> jid nomor telepon
+      // Alamat akun ini sendiri (nomor + LID). Balasan TIDAK PERNAH
+      // boleh terkirim ke alamat ini kecuali chat ke diri sendiri;
+      // alamat sendiri yang ikut tersimpan sebagai alias percakapan
+      // orang lain adalah penyebab pesan masuk ke nomor pribadi.
+      ownJids: readOwnIdentity(a.id)
     };
   }
   state[a.id].name = a.name;
@@ -170,10 +175,27 @@ function recordMessage(msg) {
     }
     if (aliasChanged || upgraded) saveHistory();
     if (upgraded) existing.seq = ++history.seq;
-    // Alamat asli percakapan (remoteJid pesan terakhir) dan status
-    // pengiriman ikut digabung: echo pesan sendiri dari messages.upsert
-    // tidak boleh menghapus status yang sudah dicatat saat kirim.
-    if (msg.remoteJid && existing.remoteJid !== msg.remoteJid) {
+    // Alamat lawan bicara (peerJid) hanya boleh ditetapkan pesan MASUK,
+    // atau pesan keluar bila belum ada alamat lawan yang dikenal.
+    // Pesan keluar dari HP tidak boleh menimpa alamat tujuan dengan
+    // alamat akun sendiri — itulah bug pesan terkirim ke nomor pribadi.
+    const acc = state[msg.accountId];
+    const peerIsOwn = j => !!(acc && j && isOwnJid(acc, j));
+    if (msg.peerJid && (!msg.fromMe || !existing.peerJid ||
+        (peerIsOwn(existing.peerJid) && !peerIsOwn(msg.peerJid)))) {
+      if (existing.peerJid !== msg.peerJid) {
+        existing.peerJid = msg.peerJid;
+        existing.seq = ++history.seq;
+        saveHistory();
+      }
+    }
+    if (existing.peerJid && !peerIsOwn(existing.peerJid)) existing.selfChat = false;
+    else if (msg.selfChat && !existing.peerJid) existing.selfChat = true;
+    // Alamat asli percakapan (remoteJid) dan status pengiriman ikut
+    // digabung, tetapi remoteJid pesan keluar tidak menimpa alamat
+    // lawan bicara yang sudah ditetapkan pesan masuk.
+    if (msg.remoteJid && existing.remoteJid !== msg.remoteJid &&
+        (!msg.fromMe || !existing.remoteJid)) {
       existing.remoteJid = msg.remoteJid;
     }
     if (msg.deliveryStatus &&
@@ -205,18 +227,46 @@ function recordMessage(msg) {
   return msg;
 }
 loadHistory();
-// Normalisasi riwayat lama (@c.us, suffix perangkat :12, @lid yang kini
-// dikenal nomornya) dan bangun ulang pemetaan LID dari alias tersimpan,
-// agar pemetaan tidak hilang setiap bridge restart.
+// Normalisasi + pemulihan riwayat lama. Data lama bisa terlanjur
+// menyimpan alamat akun sendiri sebagai alias/jid percakapan orang
+// lain (penyebab balasan terkirim ke nomor pribadi). Di sini alamat
+// lawan bicara (peerJid) ditetapkan ulang dari alias BUKAN milik akun
+// sendiri, jadi pemulihan otomatis tanpa scan QR ulang selama alamat
+// lawan bicara pernah tersimpan di riwayat. Pemetaan LID dari alias
+// tersimpan hanya dibangun bila kedua sisi sama-sama bukan akun
+// sendiri (atau sama-sama akun sendiri): alias lama yang tercampur
+// tidak boleh membuat LID lawan bicara dianggap LID sendiri.
 history.messages.forEach(m => {
+  const acc = state[m.accountId];
   m.jid = normalizeJid(m.jid) || m.jid;
-  const aliases = new Set([m.jid, ...(m.aliases || [])].map(normalizeJid).filter(Boolean));
+  m.remoteJid = normalizeJid(m.remoteJid);
+  m.peerJid = normalizeJid(m.peerJid);
+  const aliases = new Set(
+    [m.jid, m.remoteJid, m.peerJid, ...(m.aliases || [])]
+      .map(normalizeJid).filter(Boolean));
   m.aliases = [...aliases];
+  const own = j => !!(acc && j && isOwnJid(acc, j));
+  const nonOwn = m.aliases.filter(a => isPersonalJid(a) && !own(a));
+  if (nonOwn.length) {
+    if (!m.peerJid || own(m.peerJid)) {
+      m.peerJid = (m.remoteJid && !own(m.remoteJid) && isPersonalJid(m.remoteJid))
+        ? m.remoteJid : nonOwn[0];
+    }
+    m.selfChat = false;
+    if (own(m.jid)) {
+      m.jid = nonOwn.find(a => a.endsWith("@s.whatsapp.net")) || m.peerJid;
+    }
+  } else if (m.aliases.length) {
+    // Semua alamat yang dikenal adalah akun sendiri: chat ke diri
+    // sendiri yang memang ditandai jelas.
+    m.selfChat = true;
+    if (!m.peerJid) m.peerJid = m.jid;
+  }
   const lid = m.aliases.find(a => a.endsWith("@lid"));
   const pn = m.aliases.find(a => a.endsWith("@s.whatsapp.net"));
-  if (lid && pn) {
-    if (m.jid === lid) m.jid = pn;
-    if (state[m.accountId]) state[m.accountId].lidToPn[lid] = pn;
+  if (lid && pn && acc && own(lid) === own(pn)) {
+    acc.lidToPn[lid] = pn;
+    if (m.jid === lid && !own(pn)) m.jid = pn;
   }
 });
 history.messages.forEach(m => seenIds.set(m.accountId + ":" + m.id, m));
@@ -302,30 +352,129 @@ function normalizeJid(jid) {
   return user + "@" + domain;
 }
 
-// JID kanonis percakapan personal. WhatsApp kini sering memakai
-// alamat @lid; nomor teleponnya ada di remoteJidAlt / pemetaan LID.
-// Menyimpan @lid mentah membuat nama tampil sebagai nomor acak dan
-// balasan bisa salah alamat, jadi utamakan JID nomor telepon.
+// ---------- Identitas akun sendiri & alamat lawan bicara ----------
+// Alamat akun sendiri dibaca dari sesi tersimpan (creds.json: me.id
+// nomor, me.lid alamat tersembunyi) dan diperbarui saat terhubung
+// (sock.user). Tanpa ini bridge tidak bisa membedakan alamat lawan
+// bicara dari alamat sendiri, dan balasan bisa terkirim ke nomor
+// pribadi Noah sendiri.
+function readOwnIdentity(accountId) {
+  const ids = [];
+  try {
+    const creds = JSON.parse(fs.readFileSync(
+      path.join(AUTH_ROOT, accountId, "creds.json"), "utf8"));
+    const me = (creds && creds.me) || {};
+    [me.id, me.lid].forEach(v => {
+      const n = normalizeJid(v);
+      if (n && isPersonalJid(n) && !ids.includes(n)) ids.push(n);
+    });
+  } catch (e) { /* belum ada sesi tersimpan */ }
+  return ids;
+}
+function rememberOwnIdentity(acc, values) {
+  if (!acc) return;
+  if (!Array.isArray(acc.ownJids)) acc.ownJids = [];
+  (values || []).forEach(v => {
+    const n = normalizeJid(v);
+    if (n && isPersonalJid(n) && !acc.ownJids.includes(n)) acc.ownJids.push(n);
+  });
+  const pn = acc.ownJids.find(j => j.endsWith("@s.whatsapp.net"));
+  if (pn && !acc.phone) acc.phone = "+" + pn.split("@")[0];
+}
+// Apakah alamat ini milik akun pengirim sendiri? Dicek langsung,
+// lewat pemetaan LID<->nomor, dan lewat nomor telepon akun.
+function isOwnJid(acc, jid) {
+  const n = normalizeJid(jid);
+  if (!acc || !n) return false;
+  const own = acc.ownJids || [];
+  if (own.includes(n)) return true;
+  const mapped = acc.lidToPn && acc.lidToPn[n] ? normalizeJid(acc.lidToPn[n]) : null;
+  if (mapped && own.includes(mapped)) return true;
+  if (acc.phone && n.endsWith("@s.whatsapp.net") &&
+      n.split("@")[0] === String(acc.phone).replace(/\D/g, "")) return true;
+  return false;
+}
+// Pelajari pemetaan LID<->nomor dari pasangan yang diberikan WhatsApp
+// (remoteJid/remoteJidAlt, participant/participantAlt, kontak,
+// lidPnMappings). Bila satu sisi terbukti akun sendiri, sisi lain
+// adalah alamat sendiri juga (mis. LID sendiri) dan dicatat begitu.
+function learnLidPn(acc, lidRaw, pnRaw) {
+  if (!acc) return false;
+  let lid = normalizeJid(lidRaw);
+  let pn = normalizeJid(pnRaw);
+  if (pn && !pn.includes("@")) pn = pn + "@s.whatsapp.net";
+  if (lid && !lid.includes("@")) lid = lid + "@lid";
+  if (!lid || !lid.endsWith("@lid") || !pn || !pn.endsWith("@s.whatsapp.net")) return false;
+  acc.lidToPn[lid] = pn;
+  if (isOwnJid(acc, pn)) rememberOwnIdentity(acc, [lid]);
+  if (isOwnJid(acc, lid)) rememberOwnIdentity(acc, [pn]);
+  return true;
+}
+function learnKeyPairs(acc, key) {
+  if (!acc || !key) return;
+  [[key.remoteJid, key.remoteJidAlt], [key.participant, key.participantAlt]]
+    .forEach(([a, b]) => {
+      const na = normalizeJid(a), nb = normalizeJid(b);
+      if (!na || !nb) return;
+      if (na.endsWith("@lid") && nb.endsWith("@s.whatsapp.net")) learnLidPn(acc, na, nb);
+      if (nb.endsWith("@lid") && na.endsWith("@s.whatsapp.net")) learnLidPn(acc, nb, na);
+    });
+}
+// Alamat lawan bicara dari satu key pesan. Kandidat: remoteJid,
+// remoteJidAlt, participant, participantAlt. Alamat akun sendiri
+// disaring keluar; yang tersisa adalah lawan bicara. Bila semua
+// kandidat alamat sendiri, ini chat ke diri sendiri (selfChat).
+// peerJid = alamat pengalamatan percakapan (remoteJid lawan bicara,
+// bisa @lid); canonical = JID nomor bila dikenal, untuk nama/identitas.
+function peerAddress(acc, key) {
+  if (!key) return null;
+  learnKeyPairs(acc, key);
+  const raw = [key.remoteJid, key.remoteJidAlt, key.participant, key.participantAlt]
+    .map(normalizeJid).filter(j => j && isPersonalJid(j));
+  const candidates = [...new Set(raw)];
+  if (!candidates.length) return null;
+  const nonOwn = candidates.filter(j => !isOwnJid(acc, j));
+  const aliases = new Set(candidates);
+  nonOwn.forEach(j => {
+    if (j.endsWith("@lid") && acc && acc.lidToPn[j]) aliases.add(normalizeJid(acc.lidToPn[j]));
+    if (j.endsWith("@s.whatsapp.net") && acc) {
+      Object.keys(acc.lidToPn).forEach(lid => {
+        if (normalizeJid(acc.lidToPn[lid]) === j) aliases.add(normalizeJid(lid));
+      });
+    }
+  });
+  if (!nonOwn.length) {
+    const pn = candidates.find(j => j.endsWith("@s.whatsapp.net"));
+    return {
+      peerJid: candidates[0], canonical: pn || candidates[0],
+      addressingJid: candidates[0], aliases: [...aliases], selfChat: true
+    };
+  }
+  const peerJid = nonOwn[0];
+  const pn = nonOwn.find(j => j.endsWith("@s.whatsapp.net")) ||
+    (peerJid.endsWith("@lid") && acc && acc.lidToPn[peerJid]
+      ? normalizeJid(acc.lidToPn[peerJid]) : null);
+  return {
+    peerJid, canonical: pn || peerJid, addressingJid: peerJid,
+    aliases: [...aliases].filter(Boolean), selfChat: false
+  };
+}
+// JID kanonis percakapan personal: nomor lawan bicara bila dikenal,
+// selain itu alamat lawan bicara apa adanya (@lid). Tidak pernah
+// mengembalikan alamat akun sendiri untuk percakapan orang lain.
 function canonicalJid(acc, key) {
   if (!key) return null;
-  let jid = normalizeJid(key.remoteJid);
-  const alt = normalizeJid(key.remoteJidAlt);
-  if (jid && alt) {
-    const lid = jid.endsWith("@lid") ? jid : (alt.endsWith("@lid") ? alt : null);
-    const pn = jid.endsWith("@s.whatsapp.net") ? jid
-      : (alt.endsWith("@s.whatsapp.net") ? alt : null);
-    if (lid && pn && acc) acc.lidToPn[lid] = pn;
-    if (pn) jid = pn;
-  }
-  if (jid && jid.endsWith("@lid") && acc && acc.lidToPn[jid]) {
-    jid = normalizeJid(acc.lidToPn[jid]);
-  }
-  return jid;
+  const peer = peerAddress(acc, key);
+  if (peer) return peer.canonical;
+  return normalizeJid(key.remoteJid);
 }
 // Semua alamat yang merujuk percakapan yang sama (LID + nomor).
 function jidAliases(acc, key, jid) {
   const set = new Set();
-  [key && key.remoteJid, key && key.remoteJidAlt, jid].forEach(v => {
+  const peer = key ? peerAddress(acc, key) : null;
+  if (peer) peer.aliases.forEach(a => set.add(a));
+  [key && key.remoteJid, key && key.remoteJidAlt,
+   key && key.participant, key && key.participantAlt, jid].forEach(v => {
     const n = normalizeJid(v);
     if (n) set.add(n);
   });
@@ -343,23 +492,27 @@ function jidAliases(acc, key, jid) {
 // (LID, nomor, @c.us, suffix perangkat). Percakapan yang tampil di
 // Inbox — termasuk dari history sync dan pesan sendiri dari HP —
 // harus bisa dibalas; tujuan yang sama sekali tidak dikenal ditolak.
+// Alamat akun sendiri ikut dicocokkan HANYA untuk pemulihan data
+// lama yang alamatnya terlanjur salah; tujuan kirimnya tetap alamat
+// lawan bicara (lihat chooseSendJid), bukan alamat sendiri itu.
 function resolveKnownConversation(acc, rawJid) {
   const target = normalizeJid(rawJid);
   if (!target) return null;
   const candidates = new Set(jidAliases(acc, { remoteJid: target }, canonicalJid(acc, { remoteJid: target })));
   candidates.add(target);
   const matched = history.messages.filter(m => m.accountId === acc.id &&
-    [m.jid, ...(m.aliases || [])].map(normalizeJid).some(a => a && candidates.has(a)));
+    [m.jid, m.peerJid, ...(m.aliases || [])].map(normalizeJid)
+      .some(a => a && candidates.has(a)));
   if (!matched.length) return null;
   const all = new Set(candidates);
-  matched.forEach(m => [m.jid, ...(m.aliases || [])].forEach(a => {
+  matched.forEach(m => [m.jid, m.peerJid, ...(m.aliases || [])].forEach(a => {
     const n = normalizeJid(a);
     if (n) all.add(n);
   }));
-  // Tujuan kirim: utamakan JID nomor telepon, selain itu alamat tersimpan.
-  const pn = [...all].find(a => a.endsWith("@s.whatsapp.net"));
+  const peerPn = [...all].find(a => a.endsWith("@s.whatsapp.net") && !isOwnJid(acc, a));
   return {
-    jid: pn || normalizeJid(matched[matched.length - 1].jid) || target,
+    jid: peerPn || normalizeJid(matched[matched.length - 1].peerJid) ||
+      normalizeJid(matched[matched.length - 1].jid) || target,
     aliases: [...all],
     matched
   };
@@ -389,26 +542,56 @@ function plausiblePnJid(jid) {
   const user = jid.split("@")[0];
   return /^[1-9]\d{6,14}$/.test(user);
 }
-// Tujuan kirim yang benar: alamat asli percakapan ini (remoteJid pesan
-// terakhir yang masuk/tersimpan). Di era LID, percakapan bisa beralamat
-// @lid dan mengirim ke JID nomor hasil pemetaan bisa tidak sampai ke
-// orangnya meski sendMessage tidak error; sebaliknya percakapan nomor
-// dikirim ke nomornya. Riwayat lama tanpa remoteJid: utamakan nomor
-// yang masuk akal, selain itu alamat tersimpan.
-function chooseSendJid(known, matched) {
-  const aliases = (known && known.aliases) || [];
-  const sorted = (matched || []).slice().sort((a, b) => (b.seq || 0) - (a.seq || 0));
-  const lastIncoming = sorted.find(m => !m.fromMe && m.remoteJid);
-  const lastAny = sorted.find(m => m.remoteJid);
-  const preferred = normalizeJid((lastIncoming || lastAny || {}).remoteJid);
-  if (preferred && isPersonalJid(preferred) &&
-      (preferred.endsWith("@lid") || plausiblePnJid(preferred))) {
-    return preferred;
+// Tujuan kirim yang benar: alamat lawan bicara yang ditetapkan pesan
+// MASUK terakhir (peerJid), bukan remoteJid pesan keluar terakhir.
+// Alamat akun pengirim sendiri TIDAK PERNAH dipilih, kecuali
+// percakapan ini memang chat ke diri sendiri (selfChat). Bila tidak
+// ada alamat lawan bicara yang dikenal, kembalikan null dan pengirim
+// menolak dengan error jelas — lebih baik gagal terlihat daripada
+// pesan masuk ke nomor pribadi sendiri.
+function chooseSendJid(acc, known, matched, opts) {
+  const list = matched || (known && known.matched) || [];
+  const sorted = list.slice().sort((a, b) => (b.seq || 0) - (a.seq || 0));
+  const selfConversation = !!(opts && opts.selfChat) ||
+    (sorted.length > 0 && sorted.every(m => m.selfChat));
+  const usable = j => {
+    const n = normalizeJid(j);
+    if (!n || !isPersonalJid(n)) return null;
+    if (!(n.endsWith("@lid") || plausiblePnJid(n))) return null;
+    if (!selfConversation && acc && isOwnJid(acc, n)) return null;
+    return n;
+  };
+  const lastIncoming = sorted.find(m => !m.fromMe);
+  const candidates = [
+    lastIncoming && lastIncoming.peerJid,
+    lastIncoming && lastIncoming.remoteJid,
+    ...sorted.filter(m => !m.fromMe).map(m => m.peerJid),
+    sorted[0] && sorted[0].peerJid,
+    ...sorted.map(m => m.peerJid),
+    ...sorted.filter(m => !m.fromMe).map(m => m.remoteJid),
+    ...((known && known.aliases) || []),
+    known && known.jid
+  ];
+  for (const c of candidates) {
+    const n = usable(c);
+    if (n) return n;
   }
-  const pn = aliases.find(plausiblePnJid);
-  if (pn) return pn;
-  const lid = aliases.find(a => a.endsWith("@lid"));
-  return lid || (known && known.jid) || preferred || null;
+  return null;
+}
+// Kelompok lawan bicara berbeda di antara pesan yang cocok. Dipakai
+// saat dashboard lama mengirim alamat akun sendiri: bila alias
+// sendiri tercampur di banyak percakapan, tujuan tidak boleh ditebak.
+function distinctPeerGroups(acc, matched) {
+  const groups = new Set();
+  (matched || []).forEach(m => {
+    if (m.selfChat) return;
+    const addrs = [m.peerJid, m.jid, ...(m.aliases || [])]
+      .map(normalizeJid).filter(a => a && isPersonalJid(a) && !isOwnJid(acc, a));
+    if (!addrs.length) return;
+    const pn = addrs.find(a => a.endsWith("@s.whatsapp.net"));
+    groups.add(pn || addrs[0]);
+  });
+  return groups;
 }
 function socketReady(acc) {
   if (!acc || !acc.sock || acc.status !== "terhubung") return false;
@@ -437,7 +620,7 @@ class SendError extends Error {
 // Satu-satunya jalur kirim. Mengembalikan pesan tersimpan berstatus
 // "sent" hanya bila Baileys mengembalikan message id; semua kegagalan
 // dilempar sebagai SendError agar bubble tampil ⚠, bukan centang.
-async function sendWaMessage(acc, rawJid, text) {
+async function sendWaMessage(acc, rawJid, text, opts) {
   // Pulihkan pemetaan LID<->nomor dari store Baileys bila ada.
   try {
     const store = acc.sock && acc.sock.signalRepository &&
@@ -445,12 +628,10 @@ async function sendWaMessage(acc, rawJid, text) {
     const target = normalizeJid(rawJid);
     if (store && target && target.endsWith("@lid") && store.getPNForLID) {
       const pn = await store.getPNForLID(target);
-      if (pn) acc.lidToPn[target] = normalizeJid(
-        String(pn).includes("@") ? pn : pn + "@s.whatsapp.net");
+      if (pn) learnLidPn(acc, target, pn);
     } else if (store && target && target.endsWith("@s.whatsapp.net") && store.getLIDForPN) {
       const lid = await store.getLIDForPN(target);
-      if (lid) acc.lidToPn[normalizeJid(
-        String(lid).includes("@") ? lid : lid + "@lid")] = target;
+      if (lid) learnLidPn(acc, lid, target);
     }
   } catch (e) { /* pemetaan tambahan saja, guard tetap jalan */ }
 
@@ -463,8 +644,37 @@ async function sendWaMessage(acc, rawJid, text) {
     throw new SendError(
       "Hanya bisa membalas percakapan yang sudah masuk ke akun ini.", 403, "unknown-conversation");
   }
-  const jid = chooseSendJid(known, known.matched);
-  const destType = jid && jid.endsWith("@lid") ? "lid" : "pn";
+  const rawIsOwn = isOwnJid(acc, rawJid);
+  const selfChat = !!(opts && opts.selfChat);
+  // Dashboard lama bisa mengirim alamat akun sendiri karena data
+  // chatnya terlanjur salah. Alihkan ke alamat lawan bicara yang
+  // tersimpan; bila alias sendiri tercampur di banyak percakapan,
+  // jangan tebak — tolak dan minta pesan masuk baru dari dia.
+  if (rawIsOwn && !selfChat) {
+    const groups = distinctPeerGroups(acc, known.matched);
+    if (groups.size > 1) {
+      logDiag("send-rejected-ambiguous-self", { account: acc.id, groups: groups.size });
+      throw new SendError(
+        "Alamat chat lama terdeteksi nomor sendiri dan tercampur di " +
+        "beberapa percakapan, jadi tujuan tidak ditebak. Minta dia " +
+        "kirim satu pesan baru, buka chatnya, lalu balas lagi.",
+        409, "ambiguous-self-address");
+    }
+  }
+  const jid = chooseSendJid(acc, known, known.matched, { selfChat });
+  if (!jid) {
+    logDiag("send-rejected-self-address", { account: acc.id, jid: maskJid(rawJid) });
+    throw new SendError(
+      "Alamat tujuan terdeteksi nomor sendiri (" + (acc.phone || acc.name) +
+      "), jadi pesan tidak dikirim agar tidak masuk ke nomor pribadi. " +
+      "Minta dia kirim satu pesan baru ke akun " + acc.name +
+      ", buka chatnya, lalu balas lagi.",
+      409, "self-address");
+  }
+  if (rawIsOwn && !isOwnJid(acc, jid)) {
+    logDiag("send-rerouted-from-self", { account: acc.id, jid: maskJid(jid) });
+  }
+  const destType = jid.endsWith("@lid") ? "lid" : "pn";
 
   if (!await waitForReady(acc)) {
     logDiag("send-not-ready", { account: acc.id, destType, status: acc.status });
@@ -507,7 +717,9 @@ async function sendWaMessage(acc, rawJid, text) {
     accountId: acc.id,
     accountName: acc.name,
     jid,
+    peerJid: jid,
     remoteJid: jid,
+    selfChat: isOwnJid(acc, jid),
     aliases: known.aliases,
     fromMe: true,
     text,
@@ -561,7 +773,8 @@ function handleWaMessage(accountId, msg, source) {
   const acc = state[accountId];
   if (!acc || !msg || !msg.key) return null;
   acc.stats.lastEventAt = Date.now();
-  const jid = canonicalJid(acc, msg.key);
+  const peer = peerAddress(acc, msg.key);
+  const jid = peer ? peer.canonical : canonicalJid(acc, msg.key);
   if (!jid || jid === "status@broadcast") {
     acc.stats.skipped++;
     return null;
@@ -588,16 +801,20 @@ function handleWaMessage(accountId, msg, source) {
     }
   }
   const ts = timestampMs(msg.messageTimestamp);
-  const pushName = msg.pushName || acc.contactNames[jid] || null;
+  const pushName = msg.pushName || acc.contactNames[jid] ||
+    (peer && acc.contactNames[peer.peerJid]) || null;
   const recorded = recordMessage({
     id: String(msg.key.id || (accountId + "-" + ts + "-" + Math.random().toString(36).slice(2))),
     accountId,
     accountName: acc.name,
     jid,
-    // Alamat asli percakapan ini di WhatsApp (bisa @lid atau nomor).
-    // Inilah tujuan kirim yang terbukti, bukan hasil pemetaan.
-    remoteJid: normalizeJid(msg.key.remoteJid),
-    aliases: jidAliases(acc, msg.key, jid),
+    // Alamat lawan bicara eksplisit, disaring dari alamat akun
+    // sendiri. Inilah tujuan kirim; pesan keluar dari HP tidak
+    // menimpanya (lihat recordMessage).
+    peerJid: peer ? peer.peerJid : jid,
+    remoteJid: peer ? peer.addressingJid : normalizeJid(msg.key.remoteJid),
+    selfChat: peer ? peer.selfChat : false,
+    aliases: peer ? peer.aliases : jidAliases(acc, msg.key, jid),
     fromMe: !!msg.key.fromMe,
     text,
     timestamp: ts,
@@ -624,7 +841,7 @@ function rememberContacts(acc, contacts) {
     const jid = normalizeJid(c.id);
     if (!jid) return;
     if (c.lid && jid.endsWith("@s.whatsapp.net")) {
-      acc.lidToPn[normalizeJid(c.lid)] = jid;
+      learnLidPn(acc, c.lid, jid);
     }
     const name = c.name || c.notify || c.verifiedName;
     if (name) acc.contactNames[jid] = name;
@@ -656,6 +873,9 @@ async function connectAccount(accountId) {
   acc.lastError = null;
 
   const { state: authState, saveCreds } = await baileys.useMultiFileAuthState(authDir(accountId));
+  if (authState.creds && authState.creds.me) {
+    rememberOwnIdentity(acc, [authState.creds.me.id, authState.creds.me.lid]);
+  }
   let version;
   try {
     ({ version } = await baileys.fetchLatestWaWebVersion({}));
@@ -697,7 +917,8 @@ async function connectAccount(accountId) {
       acc.lastError = null;
       acc.reconnectDelay = 3000;
       const meId = sock.user && sock.user.id ? String(sock.user.id) : "";
-      acc.phone = meId ? "+" + meId.split(":")[0].split("@")[0] : null;
+      rememberOwnIdentity(acc, [meId, sock.user && sock.user.lid]);
+      acc.phone = meId ? "+" + meId.split(":")[0].split("@")[0] : acc.phone;
       logDiag("connected", { account: accountId, phone: maskJid(meId) });
     }
     if (connection === "close") {
@@ -750,10 +971,7 @@ async function connectAccount(accountId) {
   sock.ev.on("messaging-history.set", ({ messages, contacts, lidPnMappings, syncType }) => {
     try {
       (lidPnMappings || []).forEach(m => {
-        if (m && m.lid && m.pn) {
-          acc.lidToPn[normalizeJid(m.lid)] = normalizeJid(
-            m.pn.endsWith("@s.whatsapp.net") || m.pn.includes("@") ? m.pn : m.pn + "@s.whatsapp.net");
-        }
+        if (m && m.lid && m.pn) learnLidPn(acc, m.lid, m.pn);
       });
       rememberContacts(acc, contacts);
       const sorted = (messages || []).slice().sort(
@@ -781,11 +999,7 @@ async function connectAccount(accountId) {
   sock.ev.on("contacts.upsert", contacts => rememberContacts(acc, contacts));
   sock.ev.on("contacts.update", contacts => rememberContacts(acc, contacts));
   sock.ev.on("lid-mapping.update", mapping => {
-    if (mapping && mapping.lid && mapping.pn) {
-      acc.lidToPn[normalizeJid(mapping.lid)] = normalizeJid(
-        mapping.pn.endsWith("@s.whatsapp.net") || mapping.pn.includes("@")
-          ? mapping.pn : mapping.pn + "@s.whatsapp.net");
-    }
+    if (mapping && mapping.lid && mapping.pn) learnLidPn(acc, mapping.lid, mapping.pn);
   });
 
   return acc;
@@ -954,7 +1168,8 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { ok: false, error: "accountId, jid, dan text wajib diisi" });
       }
       try {
-        const recorded = await sendWaMessage(acc, body.jid, text);
+        const recorded = await sendWaMessage(acc, body.jid, text,
+          { selfChat: body.selfChat === true });
         return sendJson(res, 200, { ok: true, message: recorded, seq: history.seq });
       } catch (e) {
         return sendJson(res, e.httpCode || 502, {
@@ -990,6 +1205,7 @@ module.exports = {
   resolveKnownConversation, isPersonalJid, timestampMs,
   handleWaMessage, rememberContacts, recordMessage, publicAccount,
   sendWaMessage, chooseSendJid, plausiblePnJid, socketReady,
+  isOwnJid, rememberOwnIdentity, peerAddress, learnLidPn, distinctPeerGroups,
   deliveryStatusOf, applyMessageUpdates, SendError,
   state, history, server, PLACEHOLDER_TEXT, BRIDGE_VERSION
 };
