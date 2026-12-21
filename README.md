@@ -11,6 +11,11 @@ Aplikasi chat web dengan tampilan mirip WhatsApp, dibangun dengan HTML, CSS, dan
 - Area chat dengan header kontak (nama + status online/terakhir dilihat), latar pola chat, dan pemisah tanggal
 - Bubble pesan masuk/keluar dengan ekor, jam kirim, dan centang dua (abu = terkirim, biru = dibaca)
 - Kirim pesan berfungsi (tombol kirim atau Enter), lalu kontak membalas otomatis setelah jeda dengan indikator "mengetik…"
+- Edit pesan terkirim (tombol ✏️ pada bubble), link dalam pesan otomatis bisa diklik
+- Hapus pesan (tombol 🗑️ pada bubble masuk/keluar) — diganti penanda "🚫 Pesan ini telah dihapus" seperti WhatsApp
+- Hapus seluruh percakapan (tombol 🗑️ pada daftar chat atau menu ⋮ di header chat) dengan konfirmasi
+- Reset data contoh lewat menu ⋮ untuk memunculkan lagi kontak yang terhapus
+- Tombol Update abu-abu yang berubah kuning cerah bila ada versi baru di GitHub
 - Tombol emoji dengan pemilih emoji, tombol lampiran
 - Responsif: di layar kecil daftar chat dan ruang chat bergantian dengan tombol kembali
 
