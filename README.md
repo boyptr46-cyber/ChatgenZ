@@ -2,7 +2,7 @@
 
 Aplikasi chat web dengan tampilan mirip WhatsApp, dibangun dengan HTML, CSS, dan JavaScript murni — tanpa framework dan tanpa build step.
 
-> Catatan: ini simulasi tampilan dan interaksi di sisi browser. Pesan tidak dikirim ke server mana pun; balasan kontak adalah simulasi otomatis lokal. Semua nama dan percakapan contoh bersifat fiktif.
+> Catatan: ini simulasi tampilan dan interaksi di sisi browser. Pesan tidak dikirim ke server mana pun dan kontak tidak membalas otomatis. Semua nama dan percakapan contoh bersifat fiktif.
 
 ## Fitur
 
@@ -10,11 +10,11 @@ Aplikasi chat web dengan tampilan mirip WhatsApp, dibangun dengan HTML, CSS, dan
 - Pencarian chat yang memfilter daftar secara langsung
 - Area chat dengan header kontak (nama + status online/terakhir dilihat), latar pola chat, dan pemisah tanggal
 - Bubble pesan masuk/keluar dengan ekor, jam kirim, dan centang dua (abu = terkirim, biru = dibaca)
-- Kirim pesan berfungsi (tombol kirim atau Enter), lalu kontak membalas otomatis setelah jeda dengan indikator "mengetik…"
+- Kirim pesan berfungsi (tombol kirim atau Enter); pesan tampil dengan centang terkirim, tanpa balasan otomatis
 - Edit pesan terkirim (tombol ✏️ pada bubble), link dalam pesan otomatis bisa diklik
 - Hapus pesan (tombol 🗑️ pada bubble masuk/keluar) — diganti penanda "🚫 Pesan ini telah dihapus" seperti WhatsApp, dan bisa dipulihkan dengan tombol ↩️ pada bubble-nya
 - Hapus percakapan (tombol 🗑️ pada daftar chat atau menu ⋮ di header chat) — pindah ke "Chat terhapus" di menu ⋮, bisa dipulihkan satu per satu atau dihapus permanen
-- Tambah kontak baru lewat tombol "＋ Kontak" (nama, status dan emoji opsional), langsung bisa dichat dengan balasan simulasi
+- Tambah kontak baru lewat tombol "＋ Kontak" (nama, status dan emoji opsional), langsung bisa dibuka untuk menulis pesan
 - Reset data contoh lewat menu ⋮ untuk mengembalikan semua kontak contoh seperti awal
 - Tombol Update abu-abu yang berubah kuning cerah bila ada versi baru di GitHub
 - Tombol emoji dengan pemilih emoji, tombol lampiran

@@ -30,7 +30,6 @@
 
   let activeId = null;
   let editingMsg = null;
-  const replyIndex = {};
   // Percakapan yang dihapus menunggu di sini, bisa dipulihkan satu per satu.
   const deletedChats = [];
 
@@ -207,7 +206,6 @@
     chatAvatar.style.background = "";
     chatName.textContent = "Pilih chat";
     chatStatus.textContent = "";
-    chatStatus.classList.remove("typing");
     messagesEl.innerHTML = "";
     const empty = document.createElement("div");
     empty.className = "empty-chat";
@@ -230,7 +228,6 @@
     CONTACTS.length = 0;
     deletedChats.length = 0;
     JSON.parse(JSON.stringify(INITIAL_CONTACTS)).forEach(c => CONTACTS.push(c));
-    Object.keys(replyIndex).forEach(k => delete replyIndex[k]);
     clearChatArea();
     renderChatList(searchInput.value);
     if (window.innerWidth > 900 && CONTACTS.length) openChat(CONTACTS[0].id);
@@ -350,7 +347,6 @@
     chatAvatar.style.background = contact.color;
     chatName.textContent = contact.name;
     chatStatus.textContent = contact.status;
-    chatStatus.classList.remove("typing");
     renderMessages(contact);
     renderChatList(searchInput.value);
     app.classList.add("chat-open");
@@ -380,48 +376,6 @@
     contact.messages.push(msg);
     renderMessages(contact);
     renderChatList(searchInput.value);
-
-    // Centang berubah jadi biru (dibaca) setelah jeda singkat.
-    setTimeout(() => {
-      msg.read = true;
-      if (activeId === contact.id && CONTACTS.includes(contact)) renderMessages(contact);
-    }, 1200);
-
-    // Simulasi balasan otomatis dengan indikator mengetik.
-    const typingDelay = 1400 + Math.random() * 900;
-    setTimeout(() => {
-      if (activeId === contact.id && CONTACTS.includes(contact)) {
-        chatStatus.textContent = "mengetik…";
-        chatStatus.classList.add("typing");
-        const typing = document.createElement("div");
-        typing.className = "bubble in typing-bubble";
-        typing.id = "typingBubble";
-        typing.innerHTML = "<span></span><span></span><span></span>";
-        messagesEl.appendChild(typing);
-        scrollToBottom();
-      }
-    }, typingDelay);
-
-    setTimeout(() => {
-      if (!CONTACTS.includes(contact)) return; // percakapan sudah dihapus
-      const replies = contact.replies;
-      const idx = replyIndex[contact.id] || 0;
-      replyIndex[contact.id] = idx + 1;
-      contact.messages.push({
-        from: "them",
-        text: replies[idx % replies.length],
-        time: nowTime(),
-        date: "Hari ini"
-      });
-      if (activeId === contact.id) {
-        chatStatus.textContent = contact.status;
-        chatStatus.classList.remove("typing");
-        renderMessages(contact);
-      } else {
-        contact.unread += 1;
-      }
-      renderChatList(searchInput.value);
-    }, typingDelay + 1600 + Math.random() * 1200);
   }
 
   // ---------- Modal: tambah kontak & chat terhapus ----------
@@ -443,14 +397,6 @@
   });
 
   const AVATAR_COLORS = ["#e65100", "#7b1fa2", "#2e7d32", "#1565c0", "#00838f", "#c2185b", "#6d4c41", "#4527a0"];
-  const DEFAULT_REPLIES = [
-    "Halo! Senang bisa chat denganmu 😊",
-    "Oke, siap!",
-    "Haha iya juga ya 😄",
-    "Nanti aku kabari lagi ya.",
-    "Setuju banget.",
-    "Cerita dong, gimana kabarnya?"
-  ];
 
   function showAddContact() {
     openModal("Tambah kontak baru");
@@ -509,8 +455,7 @@
         color: AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)],
         status: statusInput.value.trim() || "online",
         unread: 0,
-        messages: [],
-        replies: DEFAULT_REPLIES.slice()
+        messages: []
       };
       CONTACTS.unshift(contact);
       closeModal();

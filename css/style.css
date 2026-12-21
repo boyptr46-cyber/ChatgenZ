@@ -100,7 +100,6 @@ body {
 .chat-header-info { flex: 1; min-width: 0; }
 .chat-header-name { font-size: 16.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-header-status { font-size: 13px; color: var(--wa-muted); }
-.chat-header-status.typing { color: var(--wa-green); }
 .back-btn { display: none; font-size: 22px; }
 .messages {
   flex: 1; overflow-y: auto;
@@ -152,14 +151,6 @@ body {
 }
 .ticks { font-size: 13px; letter-spacing: -4px; color: #8696a0; }
 .ticks.read { color: var(--wa-read); }
-.typing-bubble { display: flex; gap: 5px; align-items: center; padding: 14px 16px; }
-.typing-bubble span {
-  width: 8px; height: 8px; border-radius: 50%;
-  background: #a8b3ba; animation: blink 1.2s infinite;
-}
-.typing-bubble span:nth-child(2) { animation-delay: .2s; }
-.typing-bubble span:nth-child(3) { animation-delay: .4s; }
-@keyframes blink { 0%, 60%, 100% { opacity: .3; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
 
 /* ---------- Composer ---------- */
 .composer {
