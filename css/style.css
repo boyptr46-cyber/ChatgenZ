@@ -300,3 +300,79 @@ body {
 }
 .dropdown-item:hover { background: #f5f6f6; }
 .dropdown-item.danger { color: #d32f2f; }
+
+/* ---------- Tambah kontak, chat terhapus & pulihkan pesan ---------- */
+.add-contact-btn {
+  border: none; cursor: pointer;
+  background: var(--wa-green); color: #fff;
+  font-size: 13px; font-weight: 700;
+  padding: 8px 11px; border-radius: 18px;
+  white-space: nowrap; align-self: center;
+}
+.add-contact-btn:hover { background: var(--wa-dark); }
+.modal-overlay {
+  position: fixed; inset: 0; z-index: 100;
+  background: rgba(11,20,26,.55);
+  display: flex; align-items: center; justify-content: center;
+  padding: 18px;
+}
+.modal-overlay[hidden] { display: none; }
+.modal {
+  width: min(480px, 100%); max-height: min(640px, 92dvh);
+  background: #fff; border-radius: 14px; overflow: hidden;
+  box-shadow: 0 12px 40px rgba(0,0,0,.3);
+  display: flex; flex-direction: column;
+}
+.modal-header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 18px; background: var(--wa-header);
+}
+.modal-header h2 { font-size: 18px; color: var(--wa-dark); }
+.modal-body { padding: 18px; overflow-y: auto; }
+.contact-form { display: flex; flex-direction: column; gap: 14px; }
+.contact-form label { display: flex; flex-direction: column; gap: 6px; font-size: 14px; font-weight: 600; color: #3b4a54; }
+.contact-form input, .contact-form select {
+  border: 1px solid #cfd8dc; border-radius: 9px; outline: none;
+  padding: 11px 12px; font-size: 15px; font-weight: 400; color: var(--wa-text);
+  background: #fff;
+}
+.contact-form input:focus, .contact-form select:focus { border-color: var(--wa-green); box-shadow: 0 0 0 2px rgba(0,168,132,.18); }
+.form-row { display: grid; grid-template-columns: 1fr 110px; gap: 12px; }
+.form-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; }
+.btn {
+  border: none; cursor: pointer; border-radius: 20px;
+  padding: 10px 16px; font-size: 14px; font-weight: 700;
+}
+.btn-primary { background: var(--wa-green); color: #fff; }
+.btn-primary:hover { background: var(--wa-dark); }
+.btn-ghost { background: var(--wa-header); color: #3b4a54; }
+.btn-ghost:hover { background: #e2e6e9; }
+.btn-danger { background: #fdecea; color: #c62828; }
+.btn-danger:hover { background: #fbd9d6; }
+.trash-empty { text-align: center; color: var(--wa-muted); padding: 28px 10px; line-height: 1.55; }
+.trash-item {
+  display: flex; align-items: center; gap: 12px;
+  padding: 12px 0; border-bottom: 1px solid var(--wa-border);
+}
+.trash-item:last-child { border-bottom: none; }
+.trash-info { flex: 1; min-width: 0; }
+.trash-name { font-size: 15.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trash-preview { font-size: 13px; color: var(--wa-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.trash-actions { display: flex; gap: 7px; flex-shrink: 0; }
+.trash-actions .btn { padding: 8px 11px; font-size: 13px; }
+.bubble .restore-btn {
+  position: absolute; top: 2px; right: 4px;
+  border: none; background: rgba(255,255,255,.9); cursor: pointer;
+  width: 24px; height: 24px; border-radius: 50%;
+  font-size: 12px; line-height: 1; opacity: 0; transition: opacity .15s;
+  box-shadow: 0 1px 2px rgba(0,0,0,.18);
+}
+.bubble.deleted:hover .restore-btn, .bubble.deleted:focus-within .restore-btn { opacity: 1; }
+@media (hover: none) { .bubble .restore-btn { opacity: .8; } }
+@media (max-width: 520px) {
+  .sidebar-title { font-size: 17px; }
+  .update-btn, .add-contact-btn { padding: 7px 8px; font-size: 12px; }
+  .trash-item { align-items: flex-start; flex-wrap: wrap; }
+  .trash-actions { width: 100%; justify-content: flex-end; }
+  .form-row { grid-template-columns: 1fr; }
+}
