@@ -770,6 +770,13 @@ html.desktop-mode .rail-demo-note { font-size: 11px; padding: 8px 9px; }
 }
 .wa-web-window-btn:hover { background: #1fbd5a; }
 .wa-web-window-btn:focus-visible { outline: 2px solid #128c7e; outline-offset: 2px; }
+.wa-web-back-btn {
+  width: 100%; margin-top: 10px; padding: 12px; cursor: pointer;
+  border: 2px solid #128c7e; border-radius: 10px; background: #fff;
+  color: #075e54; font-size: 15px; font-weight: 800;
+}
+.wa-web-back-btn:hover { background: #e7f8ef; }
+.wa-web-back-btn:focus-visible { outline: 2px solid #128c7e; outline-offset: 2px; }
 .wa-web-home-note { margin: 18px 0 0; font-size: 13px; line-height: 1.6; color: #667781; }
 .wa-web-home-status { margin: 12px 0 0; font-size: 13.5px; font-weight: 700; color: #128c7e; }
 .wa-web-home-status:empty { display: none; }

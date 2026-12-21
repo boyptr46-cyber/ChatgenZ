@@ -45,6 +45,7 @@
   const waWebHomeText = document.getElementById("waWebHomeText");
   const waWebHomeStatus = document.getElementById("waWebHomeStatus");
   const waWebWindowBtn = document.getElementById("waWebWindowBtn");
+  const waWebBackBtn = document.getElementById("waWebBackBtn");
   const attachBtn = document.getElementById("attachBtn");
   const fileInput = document.getElementById("fileInput");
   const voiceBtn = document.getElementById("voiceBtn");
@@ -98,7 +99,14 @@
   // tetap di kiri. Jendela diberi nama tetap agar login yang
   // tersimpan di browser ini dipakai lagi (satu akun saja; klik
   // nama akun lain tidak mengganti akun WhatsApp Web-nya).
+  // Tab/jendela yang sudah terbuka dipakai ulang: referensinya
+  // disimpan dan klik berikutnya hanya memfokuskan tab yang sama,
+  // tidak memanggil window.open lagi yang menumpuk tab baru.
+  // Nama tetap "chatgenzWaWeb" jadi cadangan setelah dashboard
+  // dimuat ulang (referensi hilang) agar browser memakai tab sama.
+  // Jangan pakai noopener: itu memutus hubungan dan memaksa tab baru.
   let waWebAccount = null;
+  let waWebWindow = null;
   function showWaWebHome(accountName) {
     app.classList.remove("ai-open", "chat-open");
     if (waWebHome) waWebHome.hidden = false;
@@ -118,16 +126,28 @@
           "kanan, dashboard tetap di kiri.";
     }
   }
+  function waWebStatus(text) {
+    if (waWebHomeStatus) waWebHomeStatus.textContent = text;
+  }
   function openWaWebSideBySide(accountName) {
     showWaWebHome(accountName || null);
+    const isAndroid = /Android/i.test(navigator.userAgent || "");
+    // Sudah terbuka: fokuskan tab/jendela yang sama, jangan buka baru.
+    if (waWebWindow && !waWebWindow.closed) {
+      try { waWebWindow.focus(); } catch (e) { /* abaikan */ }
+      waWebStatus(isAndroid
+        ? "✓ WhatsApp Web resmi sudah terbuka di tab yang sama. Balik ke dashboard: tekan ikon tab (kotak berisi angka) di Chrome, lalu pilih tab ChatgenZ."
+        : "✓ WhatsApp Web resmi sudah terbuka di jendela yang sama di kanan. Dashboard tetap di kiri.");
+      return;
+    }
+    waWebWindow = null;
     const availW = (window.screen && window.screen.availWidth) || window.innerWidth || 1200;
     const availH = (window.screen && window.screen.availHeight) || window.innerHeight || 800;
-    const isAndroid = /Android/i.test(navigator.userAgent || "");
     let win = null;
     if (isAndroid) {
       // Android: browser tidak mengizinkan jendela separuh layar
-      // dari halaman web; cara terbaik yang tersedia adalah tab
-      // sebelah dengan nama tetap, dashboard tetap di tab ini.
+      // dari halaman web; cara terbaik yang tersedia adalah satu
+      // tab bernama tetap di sebelah tab dashboard ini.
       win = window.open("https://web.whatsapp.com", "chatgenzWaWeb");
     } else {
       const w = Math.max(420, Math.floor(availW / 2));
@@ -136,19 +156,33 @@
         ",left=" + Math.max(0, availW - w) + ",top=0");
     }
     if (win) {
+      waWebWindow = win;
       try { win.focus(); } catch (e) { /* abaikan */ }
-      if (waWebHomeStatus) {
-        waWebHomeStatus.textContent = isAndroid
-          ? "✓ WhatsApp Web resmi terbuka di tab sebelah. Kembali ke tab ChatgenZ untuk dashboard."
-          : "✓ WhatsApp Web resmi terbuka berdampingan di kanan. Dashboard tetap di kiri.";
+      if (waWebWindowBtn) {
+        waWebWindowBtn.textContent = "Fokus ke tab WhatsApp Web yang sama ↗";
       }
-    } else if (waWebHomeStatus) {
-      waWebHomeStatus.textContent =
-        "⚠ Jendela diblokir browser. Izinkan pop-up untuk halaman ini, lalu klik lagi.";
+      waWebStatus(isAndroid
+        ? "✓ WhatsApp Web resmi terbuka di satu tab sebelah. Klik lagi tidak membuka tab baru. Balik ke dashboard: tekan ikon tab (kotak berisi angka) di Chrome, lalu pilih tab ChatgenZ. Bila Chrome tetap membuat tab baru, tutup tab WhatsApp Web yang berlebih dan sisakan satu."
+        : "✓ WhatsApp Web resmi terbuka berdampingan di kanan. Klik lagi hanya memfokuskan jendela yang sama, tidak membuka yang baru. Dashboard tetap di kiri.");
+    } else {
+      waWebStatus(
+        "⚠ Jendela diblokir browser. Izinkan pop-up untuk halaman ini, lalu klik lagi.");
+    }
+  }
+  function backToDashboard() {
+    showWaWebHome(null);
+    try { window.focus(); } catch (e) { /* abaikan */ }
+    const isAndroid = /Android/i.test(navigator.userAgent || "");
+    waWebStatus(isAndroid
+      ? "✓ Ini dashboard ChatgenZ. WhatsApp Web resmi ada di tab sebelah: tekan ikon tab (kotak berisi angka) di Chrome untuk pindah, dan pilih tab ChatgenZ untuk balik ke sini."
+      : "✓ Ini dashboard ChatgenZ. WhatsApp Web resmi tetap di jendela kanan; klik nama akun untuk memfokuskannya lagi.");
+    if (waWebHome) {
+      try { waWebHome.scrollIntoView({ block: "start" }); } catch (e) { /* abaikan */ }
     }
   }
   if (waWebBtn) waWebBtn.addEventListener("click", () => openWaWebSideBySide(null));
   if (waWebWindowBtn) waWebWindowBtn.addEventListener("click", () => openWaWebSideBySide(null));
+  if (waWebBackBtn) waWebBackBtn.addEventListener("click", backToDashboard);
   // ---------- Akun WhatsApp asli ----------
   // Bawaan Marketing/Desain/Toko/Engineer, bisa diedit namanya,
   // ditambah, dan dihapus dari panel Akun WhatsApp. Daftar resmi
