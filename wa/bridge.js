@@ -1,4 +1,4 @@
-// Jembatan WhatsApp ChatgenZ — 4 akun pribadi Noah dalam satu dashboard.
+// Jembatan WhatsApp ChatgenZ — akun pribadi Noah dalam satu dashboard.
 //
 // Memakai Baileys (@whiskeysockets/baileys), library tidak resmi yang
 // meniru WhatsApp Web. Ini BUKAN WhatsApp Business API resmi Meta:
@@ -24,31 +24,79 @@ const BASE_DIR = path.join(__dirname, "..");
 const DATA_DIR = path.join(BASE_DIR, "data");
 const AUTH_ROOT = path.join(DATA_DIR, "wa-auth");
 const HISTORY_FILE = path.join(DATA_DIR, "wa-history.json");
+const ACCOUNTS_FILE = path.join(DATA_DIR, "wa-accounts.json");
 const MAX_HISTORY = 5000;
 
-const ACCOUNTS = [
+const DEFAULT_ACCOUNTS = [
   { id: "marketing", name: "Marketing" },
   { id: "desain", name: "Desain" },
   { id: "toko", name: "Toko" },
   { id: "engineer", name: "Engineer" }
 ];
 
+// Daftar akun tersimpan lokal persisten di data/wa-accounts.json.
+// Id akun stabil (kunci folder sesi login), nama boleh diganti kapan saja.
+let ACCOUNTS = loadAccounts();
+function loadAccounts() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(ACCOUNTS_FILE, "utf8"));
+    if (Array.isArray(parsed)) {
+      const clean = parsed
+        .filter(a => a && typeof a.id === "string" && /^[a-z0-9][a-z0-9-]*$/.test(a.id) &&
+          typeof a.name === "string" && a.name.trim())
+        .map(a => ({ id: a.id, name: a.name.trim().slice(0, 40) }));
+      const seen = new Set();
+      const unique = clean.filter(a => !seen.has(a.id) && seen.add(a.id));
+      if (unique.length) return unique;
+    }
+  } catch (e) { /* belum ada daftar tersimpan: pakai bawaan */ }
+  return DEFAULT_ACCOUNTS.slice();
+}
+function saveAccounts() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tmp = ACCOUNTS_FILE + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(ACCOUNTS, null, 2));
+  fs.renameSync(tmp, ACCOUNTS_FILE);
+}
+function cleanAccountName(name) {
+  return String(name || "").trim().replace(/\s+/g, " ").slice(0, 40);
+}
+function nameTaken(name, exceptId) {
+  return ACCOUNTS.some(a => a.id !== exceptId &&
+    a.name.toLowerCase() === name.toLowerCase());
+}
+function newAccountId(name) {
+  const slug = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "").slice(0, 24) || "akun";
+  let id;
+  do {
+    id = slug + "-" + Date.now().toString(36) +
+      Math.random().toString(36).slice(2, 6);
+  } while (state[id]);
+  return id;
+}
+
 // status: belum-login | menunggu-qr | menghubungkan | terhubung | terputus
 const state = {};
-ACCOUNTS.forEach(a => {
-  state[a.id] = {
-    id: a.id,
-    name: a.name,
-    status: "belum-login",
-    phone: null,
-    qrDataUrl: null,
-    lastError: null,
-    sock: null,
-    manualStop: false,
-    reconnectTimer: null,
-    reconnectDelay: 3000
-  };
-});
+function ensureState(a) {
+  if (!state[a.id]) {
+    state[a.id] = {
+      id: a.id,
+      name: a.name,
+      status: "belum-login",
+      phone: null,
+      qrDataUrl: null,
+      lastError: null,
+      sock: null,
+      manualStop: false,
+      reconnectTimer: null,
+      reconnectDelay: 3000
+    };
+  }
+  state[a.id].name = a.name;
+  return state[a.id];
+}
+ACCOUNTS.forEach(ensureState);
 
 // ---------- Riwayat chat lokal ----------
 let history = { seq: 0, messages: [] };
@@ -321,6 +369,60 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, {
         ok: true,
         depsReady: !!baileys,
+        accounts: ACCOUNTS.map(a => publicAccount(state[a.id]))
+      });
+    }
+    if (req.method === "POST" && url.pathname === "/accounts") {
+      const body = await readBody(req);
+      const name = cleanAccountName(body.name);
+      if (!name) return sendJson(res, 400, { ok: false, error: "Nama akun wajib diisi." });
+      if (nameTaken(name, null)) {
+        return sendJson(res, 409, { ok: false, error: "Nama akun \"" + name + "\" sudah dipakai." });
+      }
+      const acc = { id: newAccountId(name), name };
+      ACCOUNTS.push(acc);
+      ensureState(acc);
+      saveAccounts();
+      return sendJson(res, 200, {
+        ok: true, account: publicAccount(state[acc.id]),
+        accounts: ACCOUNTS.map(a => publicAccount(state[a.id]))
+      });
+    }
+    if (req.method === "POST" && parts[0] === "accounts" && parts[2] === "rename") {
+      const def = ACCOUNTS.find(a => a.id === parts[1]);
+      if (!def) return sendJson(res, 404, { ok: false, error: "akun tidak dikenal" });
+      const body = await readBody(req);
+      const name = cleanAccountName(body.name);
+      if (!name) return sendJson(res, 400, { ok: false, error: "Nama akun wajib diisi." });
+      if (nameTaken(name, def.id)) {
+        return sendJson(res, 409, { ok: false, error: "Nama akun \"" + name + "\" sudah dipakai." });
+      }
+      def.name = name; // id tetap: sesi login tidak berubah
+      ensureState(def);
+      saveAccounts();
+      return sendJson(res, 200, {
+        ok: true, account: publicAccount(state[def.id]),
+        accounts: ACCOUNTS.map(a => publicAccount(state[a.id]))
+      });
+    }
+    if (req.method === "POST" && parts[0] === "accounts" && parts[2] === "delete") {
+      const def = ACCOUNTS.find(a => a.id === parts[1]);
+      if (!def) return sendJson(res, 404, { ok: false, error: "akun tidak dikenal" });
+      const acc = state[def.id];
+      if (acc.sock || acc.status === "terhubung" || acc.status === "menghubungkan" ||
+          acc.status === "menunggu-qr") {
+        return sendJson(res, 409, {
+          ok: false,
+          error: "Akun " + def.name + " masih terhubung. Putuskan dulu, baru bisa dihapus."
+        });
+      }
+      clearTimeout(acc.reconnectTimer);
+      ACCOUNTS = ACCOUNTS.filter(a => a.id !== def.id);
+      delete state[def.id];
+      saveAccounts();
+      try { fs.rmSync(authDir(def.id), { recursive: true, force: true }); } catch (e) { /* abaikan */ }
+      return sendJson(res, 200, {
+        ok: true,
         accounts: ACCOUNTS.map(a => publicAccount(state[a.id]))
       });
     }

@@ -532,7 +532,7 @@ body { background: linear-gradient(135deg, #0b2536 0, #0e3a4d 220px, #dfe7ee 220
   .chat-area { flex: 1; min-height: 0; }
 }
 
-/* ---------- Akun WhatsApp 4 akun ---------- */
+/* ---------- Akun WhatsApp ---------- */
 .wa-accounts-btn {
   margin-top: 10px; width: 100%; padding: 10px 12px; border: none; cursor: pointer;
   border-radius: 10px; background: #25d366; color: #07301b;
@@ -558,11 +558,13 @@ body { background: linear-gradient(135deg, #0b2536 0, #0e3a4d 220px, #dfe7ee 220
 .wa-qr-wrap { text-align: center; margin: 12px 0 4px; }
 .wa-qr-wrap img { width: 240px; height: 240px; border: 1px solid var(--wa-border); border-radius: 12px; background: #fff; }
 .wa-qr-hint { font-size: 12.5px; color: var(--wa-muted); line-height: 1.55; margin-top: 8px; }
-.wa-account-actions { display: flex; gap: 8px; margin-top: 12px; }
-.wa-warning {
-  font-size: 12.5px; line-height: 1.6; color: #6b5d1f;
-  background: #fdf3c6; border-radius: 10px; padding: 11px 13px; margin-bottom: 14px;
+.wa-account-actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+.wa-add-account { display: flex; gap: 8px; margin-bottom: 14px; }
+.wa-add-account input, .wa-edit-account input {
+  flex: 1; min-width: 0; padding: 9px 12px; border: 1px solid var(--wa-border);
+  border-radius: 10px; font: inherit; font-size: 14px;
 }
+.wa-edit-account { display: flex; gap: 6px; flex: 1; align-items: center; }
 .account-chip {
   font-size: 11px; font-weight: 700; color: #146c2e;
   background: #d9fdd3; padding: 3px 8px; border-radius: 999px; white-space: nowrap;

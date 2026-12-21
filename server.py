@@ -295,8 +295,7 @@ class Handler(SimpleHTTPRequestHandler):
             threading.Thread(target=start_wa_bridge, daemon=True).start()
             self.send_json(503, {
                 "ok": False,
-                "error": "Jembatan WhatsApp belum jalan. Pastikan Node.js terpasang, "
-                         "lalu jalankan run.bat lagi (dependensi dipasang otomatis sekali).",
+                "error": "WhatsApp belum siap. Jalankan run.bat lagi.",
             })
             return
         self.send_response(code)

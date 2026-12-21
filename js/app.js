@@ -1,5 +1,5 @@
 // ChatgenZ Omnichannel — dashboard inbox banyak saluran.
-// WhatsApp tersambung asli ke 4 akun pribadi lewat jembatan lokal
+// WhatsApp tersambung asli ke akun pribadi lewat jembatan lokal
 // (wa/bridge.js); saluran lain masih tampilan contoh.
 (function () {
   "use strict";
@@ -17,7 +17,6 @@
   const backBtn = document.getElementById("backBtn");
   const emojiBtn = document.getElementById("emojiBtn");
   const emojiPicker = document.getElementById("emojiPicker");
-  const attachBtn = document.getElementById("attachBtn");
   const editBanner = document.getElementById("editBanner");
   const cancelEditBtn = document.getElementById("cancelEditBtn");
   const sidebarMenuBtn = document.getElementById("sidebarMenuBtn");
@@ -37,19 +36,62 @@
 
   let activeId = null;
   let activeChannel = "all"; // filter saluran: all/whatsapp/instagram/facebook/telegram/email/livechat
-  let activeAccount = "all"; // filter akun WhatsApp: all/marketing/desain/toko/engineer
+  let activeAccount = "all"; // filter akun WhatsApp: all atau id akun
   let omniSeeded = false;
   let editingMsg = null;
   // Percakapan yang dihapus menunggu di sini, bisa dipulihkan satu per satu.
   const deletedChats = [];
 
-  // ---------- WhatsApp 4 akun asli ----------
-  const WA_ACCOUNTS = [
-    { id: "marketing", name: "Marketing" },
-    { id: "desain", name: "Desain" },
-    { id: "toko", name: "Toko" },
-    { id: "engineer", name: "Engineer" }
-  ];
+  // ---------- Akun WhatsApp asli ----------
+  // Bawaan Marketing/Desain/Toko/Engineer, bisa diedit namanya,
+  // ditambah, dan dihapus dari panel Akun WhatsApp. Daftar resmi
+  // tersimpan persisten di bridge lokal (data/wa-accounts.json);
+  // salinan di localStorage agar filter tetap tampil saat bridge mati.
+  const WA_ACCOUNTS_KEY = "chatgenz_wa_accounts_v1";
+  let WA_ACCOUNTS = loadWaAccountsCache();
+  function loadWaAccountsCache() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(WA_ACCOUNTS_KEY) || "null");
+      if (Array.isArray(parsed) && parsed.length &&
+          parsed.every(a => a && a.id && a.name)) {
+        return parsed.map(a => ({ id: String(a.id), name: String(a.name) }));
+      }
+    } catch (e) { /* pakai bawaan */ }
+    return [
+      { id: "marketing", name: "Marketing" },
+      { id: "desain", name: "Desain" },
+      { id: "toko", name: "Toko" },
+      { id: "engineer", name: "Engineer" }
+    ];
+  }
+  // Samakan daftar akun + label chat dengan nama terbaru dari bridge.
+  function syncWaAccounts(accounts) {
+    if (!Array.isArray(accounts) || !accounts.length) return;
+    const next = accounts.map(a => ({ id: a.id, name: a.name }));
+    const listChanged = JSON.stringify(next) !== JSON.stringify(WA_ACCOUNTS);
+    WA_ACCOUNTS = next;
+    try { localStorage.setItem(WA_ACCOUNTS_KEY, JSON.stringify(WA_ACCOUNTS)); } catch (e) { /* abaikan */ }
+    if (activeAccount !== "all" && !WA_ACCOUNTS.some(a => a.id === activeAccount)) {
+      activeAccount = "all";
+    }
+    let changed = false;
+    CONTACTS.concat(deletedChats).forEach(c => {
+      if (!c.waAccountId) return;
+      const def = WA_ACCOUNTS.find(a => a.id === c.waAccountId);
+      if (def && c.waAccountName !== def.name) {
+        c.waAccountName = def.name;
+        c.status = "WhatsApp · " + def.name;
+        c.tag = def.name;
+        changed = true;
+      }
+    });
+    if (changed) {
+      saveData();
+      const contact = activeContact();
+      if (contact) { renderInfo(contact); }
+    }
+    if (listChanged || changed) renderChatList(searchInput.value);
+  }
   const WA_STATUS_LABEL = {
     "belum-login": "Belum login",
     "menunggu-qr": "Menunggu scan QR",
@@ -171,7 +213,7 @@
     renderAccountFilters();
   }
 
-  // Filter per akun WhatsApp (Marketing/Desain/Toko/Engineer), terpisah
+  // Filter per akun WhatsApp, terpisah
   // dari filter saluran. Chat non-WhatsApp hanya tampil di "Semua akun".
   function renderAccountFilters() {
     if (!accountFiltersEl) return;
@@ -1058,11 +1100,6 @@
   messageInput.addEventListener("keydown", e => {
     if (e.key === "Escape" && editingMsg) cancelEdit();
   });
-  attachBtn.addEventListener("click", () => {
-    messageInput.value += "📎 ";
-    messageInput.focus();
-  });
-
   const EMOJIS = ["😀","😂","🥰","😎","🤔","😅","🙏","🔥","👍","❤️","🎉","😴","🤣","😍","👏","💪"];
   EMOJIS.forEach(e => {
     const btn = document.createElement("button");
@@ -1286,8 +1323,7 @@
   }
 
   // Gabungkan pesan dari jembatan WA ke daftar chat. Tiap percakapan
-  // melekat pada akun asalnya, jadi topik Marketing/Desain/Toko/Engineer
-  // tidak tercampur.
+  // melekat pada akun asalnya, jadi topik tiap akun tidak tercampur.
   function mergeWaMessages(messages, isOwnSend) {
     let changed = false;
     let activeChanged = false;
@@ -1295,16 +1331,17 @@
       const contactId = "wa:" + m.accountId + ":" + m.jid;
       let contact = CONTACTS.find(c => c.id === contactId) ||
         deletedChats.find(c => c.id === contactId);
+      const accountName = (WA_ACCOUNTS.find(a => a.id === m.accountId) || {}).name || m.accountName;
       if (!contact) {
         contact = {
           id: contactId,
           name: m.pushName || waPhoneOf(m.jid),
           color: AVATAR_COLORS[Math.abs(m.jid.split("").reduce((a, ch) => a + ch.charCodeAt(0), 0)) % AVATAR_COLORS.length],
-          status: "WhatsApp · " + m.accountName,
+          status: "WhatsApp · " + accountName,
           channel: "whatsapp",
-          tag: m.accountName,
+          tag: accountName,
           waAccountId: m.accountId,
-          waAccountName: m.accountName,
+          waAccountName: accountName,
           waJid: m.jid,
           unread: 0,
           messages: []
@@ -1360,14 +1397,17 @@
     return waFetch("/accounts")
       .then(data => {
         waAccountsState = data.accounts || [];
+        syncWaAccounts(waAccountsState);
         const connected = waAccountsState.filter(a => a.status === "terhubung").length;
         if (waAccountsStatus) {
-          waAccountsStatus.textContent = connected ? "· " + connected + "/4 terhubung" : "· belum terhubung";
+          waAccountsStatus.textContent = connected
+            ? "· " + connected + "/" + waAccountsState.length + " terhubung"
+            : "· belum terhubung";
         }
         return waAccountsState;
       })
       .catch(() => {
-        if (waAccountsStatus) waAccountsStatus.textContent = "· bridge belum jalan";
+        if (waAccountsStatus) waAccountsStatus.textContent = "· belum terhubung";
         return [];
       });
   }
@@ -1375,14 +1415,40 @@
   // ---------- Panel Akun WhatsApp ----------
   let waModalTimer = null;
   function showWaAccounts() {
-    openModal("Akun WhatsApp — 4 nomor");
-    const warning = document.createElement("div");
-    warning.className = "wa-warning";
-    warning.textContent = "⚠️ Jalur tidak resmi yang meniru WhatsApp Web (bukan WhatsApp Business API resmi Meta). " +
-      "Risiko pembatasan/blokir nomor tetap ada meski pemakaian personal wajar. " +
-      "Pakai hanya untuk membalas orang yang chat duluan, jangan kirim massal, " +
-      "dan nomor tetap aktif serta sesekali dipakai manual di HP.";
-    modalBody.appendChild(warning);
+    openModal("Akun WhatsApp");
+    let editingId = null;
+
+    // Form tambah akun baru (di luar daftar agar tidak terhapus refresh).
+    const addForm = document.createElement("form");
+    addForm.className = "wa-add-account";
+    const addInput = document.createElement("input");
+    addInput.type = "text";
+    addInput.placeholder = "Nama akun baru, mis. Gudang";
+    addInput.maxLength = 40;
+    addInput.setAttribute("aria-label", "Nama akun WhatsApp baru");
+    const addBtn = document.createElement("button");
+    addBtn.type = "submit";
+    addBtn.className = "btn btn-primary";
+    addBtn.textContent = "＋ Tambah akun";
+    addForm.append(addInput, addBtn);
+    addForm.addEventListener("submit", e => {
+      e.preventDefault();
+      const name = addInput.value.trim();
+      if (!name) { addInput.focus(); return; }
+      addBtn.disabled = true;
+      waFetch("/accounts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name })
+      }).then(data => {
+        addInput.value = "";
+        syncWaAccounts(data.accounts);
+        return refresh();
+      }).catch(err => window.alert(err.message))
+        .finally(() => { addBtn.disabled = false; });
+    });
+    modalBody.appendChild(addForm);
+
     const list = document.createElement("div");
     list.id = "waAccountList";
     modalBody.appendChild(list);
@@ -1395,20 +1461,59 @@
         err.textContent = errorText;
         list.appendChild(err);
       }
-      WA_ACCOUNTS.forEach(def => {
+      const defs = accounts.length ? accounts : WA_ACCOUNTS;
+      defs.forEach(def => {
         const acc = accounts.find(a => a.id === def.id) ||
           { id: def.id, name: def.name, status: "belum-login" };
         const card = document.createElement("div");
         card.className = "wa-account-card";
         const top = document.createElement("div");
         top.className = "wa-account-top";
-        const name = document.createElement("div");
-        name.className = "wa-account-name";
-        name.textContent = "📱 " + acc.name;
+        if (editingId === acc.id) {
+          const editForm = document.createElement("form");
+          editForm.className = "wa-edit-account";
+          const editInput = document.createElement("input");
+          editInput.type = "text";
+          editInput.value = acc.name;
+          editInput.maxLength = 40;
+          editInput.setAttribute("aria-label", "Nama baru akun " + acc.name);
+          const saveBtn = document.createElement("button");
+          saveBtn.type = "submit";
+          saveBtn.className = "btn btn-primary";
+          saveBtn.textContent = "Simpan";
+          const cancelBtn = document.createElement("button");
+          cancelBtn.type = "button";
+          cancelBtn.className = "btn btn-ghost";
+          cancelBtn.textContent = "Batal";
+          cancelBtn.addEventListener("click", () => { editingId = null; refresh(); });
+          editForm.append(editInput, saveBtn, cancelBtn);
+          editForm.addEventListener("submit", e => {
+            e.preventDefault();
+            const name = editInput.value.trim();
+            if (!name) { editInput.focus(); return; }
+            saveBtn.disabled = true;
+            waFetch("/accounts/" + acc.id + "/rename", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ name })
+            }).then(data => {
+              editingId = null;
+              syncWaAccounts(data.accounts);
+              return refresh();
+            }).catch(err => { window.alert(err.message); saveBtn.disabled = false; });
+          });
+          top.appendChild(editForm);
+          setTimeout(() => { editInput.focus(); editInput.select(); }, 0);
+        } else {
+          const name = document.createElement("div");
+          name.className = "wa-account-name";
+          name.textContent = "📱 " + acc.name;
+          top.appendChild(name);
+        }
         const badge = document.createElement("span");
         badge.className = "wa-status-badge " + acc.status;
         badge.textContent = WA_STATUS_LABEL[acc.status] || acc.status;
-        top.append(name, badge);
+        top.appendChild(badge);
         card.appendChild(top);
         if (acc.phone) {
           const phone = document.createElement("div");
@@ -1482,6 +1587,34 @@
             actions.appendChild(disc);
           }
         }
+        if (editingId !== acc.id) {
+          const editBtn = document.createElement("button");
+          editBtn.type = "button";
+          editBtn.className = "btn btn-ghost";
+          editBtn.textContent = "✏️ Edit nama";
+          editBtn.addEventListener("click", () => {
+            editingId = acc.id;
+            renderAccounts(waAccountsState, null);
+          });
+          actions.appendChild(editBtn);
+        }
+        const connectedNow = acc.status === "terhubung" ||
+          acc.status === "menunggu-qr" || acc.status === "menghubungkan";
+        if (!connectedNow) {
+          const delBtn = document.createElement("button");
+          delBtn.type = "button";
+          delBtn.className = "btn btn-danger";
+          delBtn.textContent = "🗑️ Hapus akun";
+          delBtn.addEventListener("click", () => {
+            if (!window.confirm("Hapus akun " + acc.name + " dari dashboard? " +
+              "Sesi loginnya ikut dihapus. Chat lama tetap ada dengan label nama terakhir.")) return;
+            delBtn.disabled = true;
+            waFetch("/accounts/" + acc.id + "/delete", { method: "POST" })
+              .then(data => { syncWaAccounts(data.accounts); return refresh(); })
+              .catch(err => { window.alert(err.message); refresh(); });
+          });
+          actions.appendChild(delBtn);
+        }
         card.appendChild(actions);
         list.appendChild(card);
       });
@@ -1491,6 +1624,7 @@
       return waFetch("/accounts")
         .then(data => {
           waAccountsState = data.accounts || [];
+          syncWaAccounts(waAccountsState);
           renderAccounts(waAccountsState, data.depsReady === false
             ? "Dependensi WhatsApp belum terpasang. Jalankan run.bat lagi agar npm install berjalan otomatis."
             : null);
@@ -1502,6 +1636,7 @@
     clearInterval(waModalTimer);
     waModalTimer = setInterval(() => {
       if (modalOverlay.hidden) { clearInterval(waModalTimer); return; }
+      if (editingId) return; // jangan ganggu saat mengedit nama
       refresh();
     }, 2000);
   }

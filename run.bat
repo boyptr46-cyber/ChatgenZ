@@ -90,7 +90,7 @@ if errorlevel 1 echo [Peringatan] npm install gagal, fitur WhatsApp belum bisa d
 goto deps_ok
 :nonode
 echo.
-echo [Peringatan] Node.js belum terpasang, fitur WhatsApp 4 akun belum bisa dipakai.
+echo [Peringatan] Node.js belum terpasang, fitur WhatsApp belum bisa dipakai.
 echo Unduh Node.js LTS dari https://nodejs.org lalu jalankan run.bat lagi.
 :deps_ok
 echo.
