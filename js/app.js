@@ -19,6 +19,11 @@
   const cancelEditBtn = document.getElementById("cancelEditBtn");
   const sidebarMenuBtn = document.getElementById("sidebarMenuBtn");
   const chatMenuBtn = document.getElementById("chatMenuBtn");
+  const newChatBtn = document.getElementById("newChatBtn");
+  const modalOverlay = document.getElementById("modalOverlay");
+  const modalTitle = document.getElementById("modalTitle");
+  const modalBody = document.getElementById("modalBody");
+  const modalCloseBtn = document.getElementById("modalCloseBtn");
 
   // Salinan data awal untuk "Reset data contoh".
   const INITIAL_CONTACTS = JSON.parse(JSON.stringify(CONTACTS));
@@ -26,6 +31,8 @@
   let activeId = null;
   let editingMsg = null;
   const replyIndex = {};
+  // Percakapan yang dihapus menunggu di sini, bisa dipulihkan satu per satu.
+  const deletedChats = [];
 
   function initials(name) {
     return name.replace(/[^\p{L}\s]/gu, "").trim().split(/\s+/)
@@ -42,7 +49,7 @@
   }
 
   function previewText(msg) {
-    if (!msg) return "";
+    if (!msg) return "Mulai chat baru…";
     if (msg.deleted) return "🚫 Pesan ini telah dihapus";
     return (msg.from === "me" ? "✓✓ " : "") + msg.text;
   }
@@ -57,7 +64,7 @@
     if (!visible.length) {
       chatList.innerHTML = CONTACTS.length
         ? '<div class="empty-list">Tidak ada chat yang cocok.</div>'
-        : '<div class="empty-list">Semua percakapan terhapus.<br>Buka menu ⋮ lalu pilih "Reset data contoh" untuk memunculkannya lagi.</div>';
+        : '<div class="empty-list">Belum ada percakapan.<br>Tekan tombol "＋ Kontak" untuk menambah, atau buka menu ⋮ → "Chat terhapus" untuk memulihkan.</div>';
       return;
     }
 
@@ -83,13 +90,13 @@
       name.textContent = contact.name;
       const time = document.createElement("span");
       time.className = "chat-item-time" + (contact.unread ? " unread" : "");
-      time.textContent = last.time;
+      time.textContent = last ? last.time : "";
       top.append(name, time);
 
       const bottom = document.createElement("div");
       bottom.className = "chat-item-bottom";
       const preview = document.createElement("span");
-      preview.className = "chat-item-preview" + (last.deleted ? " deleted-preview" : "");
+      preview.className = "chat-item-preview" + (last && last.deleted ? " deleted-preview" : "");
       preview.textContent = previewText(last);
       bottom.appendChild(preview);
       if (contact.unread) {
@@ -168,13 +175,27 @@
   }
 
   // Hapus pesan gaya WhatsApp: isi diganti penanda "Pesan ini telah dihapus".
+  // Teks asli disimpan agar pesan bisa dipulihkan dengan tombol ↩️.
   function deleteMessage(msg, contact) {
     if (msg.deleted) return;
-    if (!window.confirm("Hapus pesan ini?")) return;
+    if (!window.confirm("Hapus pesan ini? Pesan masih bisa dipulihkan dengan tombol ↩️ pada bubble-nya.")) return;
+    msg.deletedText = msg.text;
+    msg.deletedEdited = !!msg.edited;
     msg.deleted = true;
     msg.text = "";
     msg.edited = false;
     if (editingMsg === msg) cancelEdit();
+    renderMessages(contact);
+    renderChatList(searchInput.value);
+  }
+
+  function restoreMessage(msg, contact) {
+    if (!msg.deleted) return;
+    msg.text = msg.deletedText || "";
+    msg.edited = !!msg.deletedEdited;
+    msg.deleted = false;
+    delete msg.deletedText;
+    delete msg.deletedEdited;
     renderMessages(contact);
     renderChatList(searchInput.value);
   }
@@ -196,9 +217,10 @@
   }
 
   function deleteConversation(contact) {
-    if (!window.confirm('Hapus seluruh percakapan dengan "' + contact.name + '"?')) return;
+    if (!window.confirm('Hapus percakapan dengan "' + contact.name + '"? Percakapan pindah ke "Chat terhapus" dan bisa dipulihkan dari menu ⋮.')) return;
     const idx = CONTACTS.indexOf(contact);
     if (idx !== -1) CONTACTS.splice(idx, 1);
+    if (!deletedChats.includes(contact)) deletedChats.unshift(contact);
     if (activeId === contact.id) clearChatArea();
     renderChatList(searchInput.value);
   }
@@ -206,6 +228,7 @@
   function resetData() {
     if (!window.confirm("Reset data contoh? Semua perubahan dan penghapusan akan dikembalikan seperti awal.")) return;
     CONTACTS.length = 0;
+    deletedChats.length = 0;
     JSON.parse(JSON.stringify(INITIAL_CONTACTS)).forEach(c => CONTACTS.push(c));
     Object.keys(replyIndex).forEach(k => delete replyIndex[k]);
     clearChatArea();
@@ -240,7 +263,19 @@
       meta.appendChild(ticks);
     }
     bubble.append(text, meta);
-    if (!msg.deleted) {
+    if (msg.deleted) {
+      const restoreBtn = document.createElement("button");
+      restoreBtn.type = "button";
+      restoreBtn.className = "restore-btn";
+      restoreBtn.textContent = "↩️";
+      restoreBtn.title = "Pulihkan pesan";
+      restoreBtn.setAttribute("aria-label", "Pulihkan pesan");
+      restoreBtn.addEventListener("click", e => {
+        e.stopPropagation();
+        restoreMessage(msg, contact);
+      });
+      bubble.appendChild(restoreBtn);
+    } else {
       if (msg.from === "me") {
         const editBtn = document.createElement("button");
         editBtn.type = "button";
@@ -275,6 +310,13 @@
     note.className = "encryption-note";
     note.textContent = "🔒 Pesan di ChatgenZ hanya simulasi lokal di browser kamu. Tidak ada data yang dikirim ke server mana pun.";
     messagesEl.appendChild(note);
+
+    if (!contact.messages.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-chat";
+      empty.textContent = "Belum ada pesan dengan " + contact.name + ". Ketik pesan pertamamu di bawah.";
+      messagesEl.appendChild(empty);
+    }
 
     let lastDate = null;
     contact.messages.forEach(msg => {
@@ -382,6 +424,164 @@
     }, typingDelay + 1600 + Math.random() * 1200);
   }
 
+  // ---------- Modal: tambah kontak & chat terhapus ----------
+  function openModal(title) {
+    modalTitle.textContent = title;
+    modalBody.innerHTML = "";
+    modalOverlay.hidden = false;
+  }
+  function closeModal() {
+    modalOverlay.hidden = true;
+    modalBody.innerHTML = "";
+  }
+  modalCloseBtn.addEventListener("click", closeModal);
+  modalOverlay.addEventListener("click", e => {
+    if (e.target === modalOverlay) closeModal();
+  });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && !modalOverlay.hidden) closeModal();
+  });
+
+  const AVATAR_COLORS = ["#e65100", "#7b1fa2", "#2e7d32", "#1565c0", "#00838f", "#c2185b", "#6d4c41", "#4527a0"];
+  const DEFAULT_REPLIES = [
+    "Halo! Senang bisa chat denganmu 😊",
+    "Oke, siap!",
+    "Haha iya juga ya 😄",
+    "Nanti aku kabari lagi ya.",
+    "Setuju banget.",
+    "Cerita dong, gimana kabarnya?"
+  ];
+
+  function showAddContact() {
+    openModal("Tambah kontak baru");
+    const form = document.createElement("form");
+    form.className = "contact-form";
+
+    const nameLabel = document.createElement("label");
+    nameLabel.textContent = "Nama kontak";
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.placeholder = "Contoh: Budi Santoso";
+    nameInput.maxLength = 60;
+    nameInput.required = true;
+    nameLabel.appendChild(nameInput);
+
+    const row = document.createElement("div");
+    row.className = "form-row";
+    const statusLabel = document.createElement("label");
+    statusLabel.textContent = "Status (opsional)";
+    const statusInput = document.createElement("input");
+    statusInput.type = "text";
+    statusInput.placeholder = "online";
+    statusInput.maxLength = 60;
+    statusLabel.appendChild(statusInput);
+    const emojiLabel = document.createElement("label");
+    emojiLabel.textContent = "Emoji (opsional)";
+    const emojiInput = document.createElement("input");
+    emojiInput.type = "text";
+    emojiInput.placeholder = "😊";
+    emojiInput.maxLength = 8;
+    emojiLabel.appendChild(emojiInput);
+    row.append(statusLabel, emojiLabel);
+
+    const actions = document.createElement("div");
+    actions.className = "form-actions";
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn btn-ghost";
+    cancelBtn.textContent = "Batal";
+    cancelBtn.addEventListener("click", closeModal);
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "submit";
+    saveBtn.className = "btn btn-primary";
+    saveBtn.textContent = "＋ Tambah kontak";
+    actions.append(cancelBtn, saveBtn);
+
+    form.append(nameLabel, row, actions);
+    form.addEventListener("submit", e => {
+      e.preventDefault();
+      const baseName = nameInput.value.trim();
+      if (!baseName) { nameInput.focus(); return; }
+      const emoji = emojiInput.value.trim();
+      const contact = {
+        id: "kontak-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7),
+        name: emoji ? baseName + " " + emoji : baseName,
+        color: AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)],
+        status: statusInput.value.trim() || "online",
+        unread: 0,
+        messages: [],
+        replies: DEFAULT_REPLIES.slice()
+      };
+      CONTACTS.unshift(contact);
+      closeModal();
+      renderChatList(searchInput.value);
+      openChat(contact.id);
+    });
+    modalBody.appendChild(form);
+    nameInput.focus();
+  }
+
+  function restoreConversation(contact) {
+    const idx = deletedChats.indexOf(contact);
+    if (idx !== -1) deletedChats.splice(idx, 1);
+    if (!CONTACTS.includes(contact)) CONTACTS.unshift(contact);
+    closeModal();
+    renderChatList(searchInput.value);
+    openChat(contact.id);
+  }
+
+  function deleteConversationPermanently(contact) {
+    if (!window.confirm('Hapus permanen percakapan dengan "' + contact.name + '"? Ini tidak bisa dikembalikan.')) return;
+    const idx = deletedChats.indexOf(contact);
+    if (idx !== -1) deletedChats.splice(idx, 1);
+    showDeletedChats();
+  }
+
+  function showDeletedChats() {
+    openModal("Chat terhapus");
+    if (!deletedChats.length) {
+      const empty = document.createElement("div");
+      empty.className = "trash-empty";
+      empty.textContent = "Tidak ada chat terhapus. Percakapan yang kamu hapus akan menunggu di sini dan bisa dipulihkan satu per satu.";
+      modalBody.appendChild(empty);
+      return;
+    }
+    deletedChats.slice().forEach(contact => {
+      const item = document.createElement("div");
+      item.className = "trash-item";
+      const avatar = document.createElement("div");
+      avatar.className = "avatar";
+      avatar.style.background = contact.color;
+      avatar.textContent = initials(contact.name);
+      const info = document.createElement("div");
+      info.className = "trash-info";
+      const name = document.createElement("div");
+      name.className = "trash-name";
+      name.textContent = contact.name;
+      const preview = document.createElement("div");
+      preview.className = "trash-preview";
+      preview.textContent = previewText(lastMessage(contact));
+      info.append(name, preview);
+      const actions = document.createElement("div");
+      actions.className = "trash-actions";
+      const restoreBtn = document.createElement("button");
+      restoreBtn.type = "button";
+      restoreBtn.className = "btn btn-primary";
+      restoreBtn.textContent = "↩️ Pulihkan";
+      restoreBtn.addEventListener("click", () => restoreConversation(contact));
+      const deleteBtn = document.createElement("button");
+      deleteBtn.type = "button";
+      deleteBtn.className = "btn btn-danger";
+      deleteBtn.textContent = "Hapus permanen";
+      deleteBtn.addEventListener("click", () => deleteConversationPermanently(contact));
+      actions.append(restoreBtn, deleteBtn);
+      item.append(avatar, info, actions);
+      modalBody.appendChild(item);
+    });
+  }
+
+  newChatBtn.addEventListener("click", showAddContact);
+
   // ---------- Event ----------
   sendBtn.addEventListener("click", sendMessage);
   messageInput.addEventListener("keydown", e => {
@@ -453,16 +653,23 @@
 
   sidebarMenuBtn.addEventListener("click", () => {
     showMenu(sidebarMenuBtn, [
+      { label: "＋ Tambah kontak baru", action: showAddContact },
+      { label: "🗑️ Chat terhapus" + (deletedChats.length ? " (" + deletedChats.length + ")" : ""), action: showDeletedChats },
       { label: "↺ Reset data contoh", action: resetData }
     ]);
   });
   chatMenuBtn.addEventListener("click", () => {
     const contact = activeContact();
-    if (!contact) return;
-    showMenu(chatMenuBtn, [
-      { label: "🗑️ Hapus percakapan ini", danger: true, action: () => deleteConversation(contact) },
+    const items = [];
+    if (contact) {
+      items.push({ label: "🗑️ Hapus percakapan ini", danger: true, action: () => deleteConversation(contact) });
+    }
+    items.push(
+      { label: "＋ Tambah kontak baru", action: showAddContact },
+      { label: "🗑️ Chat terhapus" + (deletedChats.length ? " (" + deletedChats.length + ")" : ""), action: showDeletedChats },
       { label: "↺ Reset data contoh", action: resetData }
-    ]);
+    );
+    showMenu(chatMenuBtn, items);
   });
 
   // ---------- Tombol Update ----------
