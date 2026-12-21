@@ -1,0 +1,248 @@
+// ChatgenZ — aplikasi chat statis mirip WhatsApp (simulasi, tanpa server).
+(function () {
+  "use strict";
+
+  const app = document.getElementById("app");
+  const chatList = document.getElementById("chatList");
+  const searchInput = document.getElementById("searchInput");
+  const messagesEl = document.getElementById("messages");
+  const chatAvatar = document.getElementById("chatAvatar");
+  const chatName = document.getElementById("chatName");
+  const chatStatus = document.getElementById("chatStatus");
+  const messageInput = document.getElementById("messageInput");
+  const sendBtn = document.getElementById("sendBtn");
+  const backBtn = document.getElementById("backBtn");
+  const emojiBtn = document.getElementById("emojiBtn");
+  const emojiPicker = document.getElementById("emojiPicker");
+  const attachBtn = document.getElementById("attachBtn");
+
+  let activeId = null;
+  const replyIndex = {};
+
+  function initials(name) {
+    return name.replace(/[^\p{L}\s]/gu, "").trim().split(/\s+/)
+      .slice(0, 2).map(w => w[0].toUpperCase()).join("") || "?";
+  }
+
+  function nowTime() {
+    const d = new Date();
+    return String(d.getHours()).padStart(2, "0") + "." + String(d.getMinutes()).padStart(2, "0");
+  }
+
+  function lastMessage(contact) {
+    return contact.messages[contact.messages.length - 1];
+  }
+
+  function renderChatList(filter) {
+    const q = (filter || "").trim().toLowerCase();
+    chatList.innerHTML = "";
+    const visible = CONTACTS.filter(c =>
+      !q || c.name.toLowerCase().includes(q) ||
+      lastMessage(c).text.toLowerCase().includes(q));
+
+    if (!visible.length) {
+      chatList.innerHTML = '<div class="empty-list">Tidak ada chat yang cocok.</div>';
+      return;
+    }
+
+    visible.forEach(contact => {
+      const last = lastMessage(contact);
+      const item = document.createElement("div");
+      item.className = "chat-item" + (contact.id === activeId ? " active" : "");
+      item.setAttribute("role", "button");
+      item.tabIndex = 0;
+
+      const avatar = document.createElement("div");
+      avatar.className = "avatar";
+      avatar.style.background = contact.color;
+      avatar.textContent = initials(contact.name);
+
+      const body = document.createElement("div");
+      body.className = "chat-item-body";
+
+      const top = document.createElement("div");
+      top.className = "chat-item-top";
+      const name = document.createElement("span");
+      name.className = "chat-item-name";
+      name.textContent = contact.name;
+      const time = document.createElement("span");
+      time.className = "chat-item-time" + (contact.unread ? " unread" : "");
+      time.textContent = last.time;
+      top.append(name, time);
+
+      const bottom = document.createElement("div");
+      bottom.className = "chat-item-bottom";
+      const preview = document.createElement("span");
+      preview.className = "chat-item-preview";
+      preview.textContent = (last.from === "me" ? "✓✓ " : "") + last.text;
+      bottom.appendChild(preview);
+      if (contact.unread) {
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent = contact.unread;
+        bottom.appendChild(badge);
+      }
+
+      body.append(top, bottom);
+      item.append(avatar, body);
+      item.addEventListener("click", () => openChat(contact.id));
+      item.addEventListener("keydown", e => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openChat(contact.id); }
+      });
+      chatList.appendChild(item);
+    });
+  }
+
+  function bubbleEl(msg) {
+    const bubble = document.createElement("div");
+    bubble.className = "bubble " + (msg.from === "me" ? "out" : "in");
+    const text = document.createElement("span");
+    text.textContent = msg.text;
+    const meta = document.createElement("span");
+    meta.className = "meta";
+    meta.textContent = msg.time;
+    if (msg.from === "me") {
+      const ticks = document.createElement("span");
+      ticks.className = "ticks" + (msg.read ? " read" : "");
+      ticks.textContent = "✓✓";
+      ticks.title = msg.read ? "Dibaca" : "Terkirim";
+      meta.appendChild(ticks);
+    }
+    bubble.append(text, meta);
+    return bubble;
+  }
+
+  function renderMessages(contact) {
+    messagesEl.innerHTML = "";
+    const note = document.createElement("div");
+    note.className = "encryption-note";
+    note.textContent = "🔒 Pesan di ChatgenZ hanya simulasi lokal di browser kamu. Tidak ada data yang dikirim ke server mana pun.";
+    messagesEl.appendChild(note);
+
+    let lastDate = null;
+    contact.messages.forEach(msg => {
+      if (msg.date !== lastDate) {
+        const divider = document.createElement("div");
+        divider.className = "date-divider";
+        divider.textContent = msg.date;
+        messagesEl.appendChild(divider);
+        lastDate = msg.date;
+      }
+      messagesEl.appendChild(bubbleEl(msg));
+    });
+    scrollToBottom();
+  }
+
+  function scrollToBottom() {
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  function activeContact() {
+    return CONTACTS.find(c => c.id === activeId);
+  }
+
+  function openChat(id) {
+    activeId = id;
+    const contact = activeContact();
+    contact.unread = 0;
+    chatAvatar.textContent = initials(contact.name);
+    chatAvatar.style.background = contact.color;
+    chatName.textContent = contact.name;
+    chatStatus.textContent = contact.status;
+    chatStatus.classList.remove("typing");
+    renderMessages(contact);
+    renderChatList(searchInput.value);
+    app.classList.add("chat-open");
+    messageInput.focus();
+  }
+
+  function sendMessage() {
+    const contact = activeContact();
+    const text = messageInput.value.trim();
+    if (!contact || !text) return;
+    messageInput.value = "";
+    emojiPicker.hidden = true;
+
+    const msg = { from: "me", text, time: nowTime(), date: "Hari ini", read: false };
+    contact.messages.push(msg);
+    renderMessages(contact);
+    renderChatList(searchInput.value);
+
+    // Centang berubah jadi biru (dibaca) setelah jeda singkat.
+    setTimeout(() => {
+      msg.read = true;
+      if (activeId === contact.id) renderMessages(contact);
+    }, 1200);
+
+    // Simulasi balasan otomatis dengan indikator mengetik.
+    const typingDelay = 1400 + Math.random() * 900;
+    setTimeout(() => {
+      if (activeId === contact.id) {
+        chatStatus.textContent = "mengetik…";
+        chatStatus.classList.add("typing");
+        const typing = document.createElement("div");
+        typing.className = "bubble in typing-bubble";
+        typing.id = "typingBubble";
+        typing.innerHTML = "<span></span><span></span><span></span>";
+        messagesEl.appendChild(typing);
+        scrollToBottom();
+      }
+    }, typingDelay);
+
+    setTimeout(() => {
+      const replies = contact.replies;
+      const idx = replyIndex[contact.id] || 0;
+      replyIndex[contact.id] = idx + 1;
+      contact.messages.push({
+        from: "them",
+        text: replies[idx % replies.length],
+        time: nowTime(),
+        date: "Hari ini"
+      });
+      if (activeId === contact.id) {
+        chatStatus.textContent = contact.status;
+        chatStatus.classList.remove("typing");
+        renderMessages(contact);
+      } else {
+        contact.unread += 1;
+      }
+      renderChatList(searchInput.value);
+    }, typingDelay + 1600 + Math.random() * 1200);
+  }
+
+  // ---------- Event ----------
+  sendBtn.addEventListener("click", sendMessage);
+  messageInput.addEventListener("keydown", e => {
+    if (e.key === "Enter") sendMessage();
+  });
+  searchInput.addEventListener("input", () => renderChatList(searchInput.value));
+  backBtn.addEventListener("click", () => app.classList.remove("chat-open"));
+  attachBtn.addEventListener("click", () => {
+    messageInput.value += "📎 ";
+    messageInput.focus();
+  });
+
+  const EMOJIS = ["😀","😂","🥰","😎","🤔","😅","🙏","🔥","👍","❤️","🎉","😴","🤣","😍","👏","💪"];
+  EMOJIS.forEach(e => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = e;
+    btn.addEventListener("click", () => {
+      messageInput.value += e;
+      messageInput.focus();
+    });
+    emojiPicker.appendChild(btn);
+  });
+  emojiBtn.addEventListener("click", () => {
+    emojiPicker.hidden = !emojiPicker.hidden;
+  });
+  document.addEventListener("click", e => {
+    if (!emojiPicker.hidden && !emojiPicker.contains(e.target) && e.target !== emojiBtn) {
+      emojiPicker.hidden = true;
+    }
+  });
+
+  // ---------- Mulai ----------
+  renderChatList("");
+  if (window.innerWidth > 900) openChat(CONTACTS[0].id);
+})();

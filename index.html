@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ChatgenZ</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="app" id="app">
+  <!-- Sidebar -->
+  <aside class="sidebar" id="sidebar">
+    <header class="sidebar-header">
+      <div class="avatar avatar-me" title="Profil saya">N</div>
+      <div class="sidebar-title">ChatgenZ</div>
+      <div class="header-actions">
+        <button class="icon-btn" title="Chat baru" aria-label="Chat baru">💬</button>
+        <button class="icon-btn" title="Menu" aria-label="Menu">⋮</button>
+      </div>
+    </header>
+    <div class="search-box">
+      <span class="search-icon">🔍</span>
+      <input type="text" id="searchInput" placeholder="Cari atau mulai chat baru" autocomplete="off">
+    </div>
+    <nav class="chat-list" id="chatList" aria-label="Daftar chat"></nav>
+  </aside>
+
+  <!-- Area chat -->
+  <main class="chat-area" id="chatArea">
+    <header class="chat-header">
+      <button class="icon-btn back-btn" id="backBtn" aria-label="Kembali">←</button>
+      <div class="avatar" id="chatAvatar">?</div>
+      <div class="chat-header-info">
+        <div class="chat-header-name" id="chatName">Pilih chat</div>
+        <div class="chat-header-status" id="chatStatus"></div>
+      </div>
+      <div class="header-actions">
+        <button class="icon-btn" title="Panggilan video" aria-label="Panggilan video">📹</button>
+        <button class="icon-btn" title="Panggilan suara" aria-label="Panggilan suara">📞</button>
+        <button class="icon-btn" title="Menu" aria-label="Menu">⋮</button>
+      </div>
+    </header>
+
+    <section class="messages" id="messages" aria-live="polite"></section>
+
+    <footer class="composer">
+      <button class="icon-btn" id="emojiBtn" title="Emoji" aria-label="Emoji">😊</button>
+      <button class="icon-btn" id="attachBtn" title="Lampiran" aria-label="Lampiran">📎</button>
+      <input type="text" id="messageInput" placeholder="Ketik pesan" autocomplete="off">
+      <button class="send-btn" id="sendBtn" title="Kirim" aria-label="Kirim pesan">➤</button>
+    </footer>
+    <div class="emoji-picker" id="emojiPicker" hidden></div>
+  </main>
+</div>
+<script src="js/data.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
