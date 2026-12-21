@@ -692,3 +692,48 @@ body { background: linear-gradient(135deg, #0b2536 0, #0e3a4d 220px, #dfe7ee 220
   .desktop-mode-btn { width: auto; margin-top: 0; white-space: nowrap; }
 }
 
+
+/* ---------- Chat lebih lebar: Update pindah ke rail dashboard ----------
+   Tombol Update + label versi tidak lagi di header Inbox, jadi daftar
+   chat dan area chat tampil penuh tanpa terhalang tombol. */
+.rail-update-btn {
+  display: block; width: 100%; margin-top: 8px; padding: 10px 12px;
+  border-radius: 10px; text-align: left; font-size: 13.5px; font-weight: 800;
+}
+.rail-version-label {
+  display: block; padding: 4px 12px 0; color: #8fb8cf; font-size: 11.5px;
+}
+.rail-version-label:empty { display: none; }
+.channel-rail { width: 212px; overflow-y: auto; overflow-x: hidden; }
+.channel-rail > * { flex-shrink: 0; }
+.sidebar { width: 348px; max-width: 34%; flex-shrink: 1; min-width: 260px; }
+.sidebar-header { flex-wrap: nowrap; }
+.chat-area { flex: 1 1 auto; min-width: 0; }
+.messages { padding-left: 4%; padding-right: 4%; }
+.bubble { max-width: 72%; }
+.composer input { min-width: 0; }
+@media (max-width: 1400px) { .info-panel { display: none; } }
+
+/* Mode desktop di HP (viewport dipaksa 1280): rail + daftar chat
+   dipersempit agar area chat benar-benar lebar dan tidak hilang. */
+html.desktop-mode .channel-rail { width: 196px; padding: 14px 10px 10px; }
+html.desktop-mode .sidebar { width: 316px; max-width: 30%; min-width: 250px; }
+html.desktop-mode .info-panel { display: none; }
+html.desktop-mode .rail-demo-note { font-size: 11px; padding: 8px 9px; }
+
+/* Tampilan HP biasa: rail jadi strip atas yang bisa digeser,
+   Update ikut di strip itu; daftar chat dan isi chat layar penuh. */
+@media (max-width: 900px) {
+  .rail-update-btn { width: auto; margin-top: 0; white-space: nowrap; }
+  .rail-version-label { padding: 0; white-space: nowrap; }
+  .sidebar { width: 100%; max-width: 100%; min-width: 0; }
+  .app.chat-open .chat-area { display: flex; width: 100%; }
+  .chat-header .edit-github-link { display: none; }
+  .composer { padding: 8px; }
+  .composer .icon-btn { width: 36px; height: 36px; flex-shrink: 0; }
+  .bubble { max-width: 86%; }
+}
+@media (min-width: 901px) and (max-width: 1150px) {
+  .channel-rail { width: 184px; padding: 14px 10px 10px; }
+  .sidebar { width: 300px; max-width: 32%; min-width: 240px; }
+}

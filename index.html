@@ -57,6 +57,8 @@ document.write('<link rel="stylesheet" href="css/style.css' + chatgenzQ + '">');
     <button type="button" class="ai-settings-btn" id="aiSettingsBtn">⚙️ Pengaturan AI</button>
     <button type="button" class="wa-web-btn" id="waWebBtn" title="Buka WhatsApp Web resmi di jendela berdampingan untuk Meta AI dan fitur resmi (satu akun, scan QR di sana). Dashboard ini tetap untuk empat akun.">🌐 WhatsApp Web resmi ↗</button>
     <button type="button" class="desktop-mode-btn" id="desktopModeBtn" aria-pressed="false" title="Paksa tampilan lebar seperti PC walau dibuka di HP Android. Klik lagi untuk kembali ke tampilan HP.">🖥️ Mode desktop: Mati</button>
+    <button type="button" class="update-btn rail-update-btn" id="updateBtn" title="Klik untuk cek update sekarang ke GitHub; bila ada versi baru langsung diupdate">🔄 Cek update</button>
+    <span class="version-label rail-version-label" id="versionLabel" title="Commit yang terpasang di perangkat ini"></span>
     <div class="rail-demo-note">
       📱 <strong>WhatsApp akun asli</strong> lewat panel Akun WhatsApp (scan QR).<br>
       🌐 <strong>WhatsApp Web resmi</strong> untuk Meta AI &amp; fitur resmi: satu akun, scan QR di sana, terbuka di jendela berdampingan. Klik <strong>nama akun WhatsApp</strong> untuk memfilter Inbox akun itu. Dashboard ini tetap empat akun.<br>
@@ -80,8 +82,6 @@ document.write('<link rel="stylesheet" href="css/style.css' + chatgenzQ + '">');
         <div class="sidebar-title">Inbox</div>
         <div class="sidebar-subtitle" id="inboxStats">Semua saluran</div>
       </div>
-      <button type="button" class="update-btn" id="updateBtn" title="Klik untuk cek update sekarang ke GitHub; bila ada versi baru langsung diupdate">🔄 Cek update</button>
-      <span class="version-label" id="versionLabel" title="Commit yang terpasang di PC ini"></span>
       <div class="header-actions">
         <button type="button" class="add-contact-btn" id="newChatBtn" title="Tambah kontak baru" aria-label="Tambah kontak baru">＋ Tambah</button>
         <button class="icon-btn" id="sidebarMenuBtn" title="Menu" aria-label="Menu" aria-haspopup="menu">⋮</button>
