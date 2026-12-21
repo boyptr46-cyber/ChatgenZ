@@ -144,8 +144,20 @@ goto verify_loop
 start "" http://localhost:1878
 echo.
 echo Server berjalan tersembunyi, browser dibuka ke http://localhost:1878
-echo Jendela CMD ini tertutup otomatis. Untuk berhenti, jalankan stop.bat
-timeout /t 3 /nobreak >nul
+echo.
+echo Buka di HP Android:
+echo   Satu WiFi dengan PC : alamat LAN di bawah ini
+echo   Data seluler        : alamat Tailscale di bawah ini
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -ExpandProperty IPAddress -Unique; foreach ($ip in $ips) { if ($ip -match '^100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.') { Write-Host ('   Tailscale : http://' + $ip + ':1878') } else { Write-Host ('   LAN/WiFi  : http://' + $ip + ':1878') } }"
+where tailscale >nul 2>nul
+if not errorlevel 1 for /f %%T in ('tailscale ip -4 2^>nul') do echo   Tailscale : http://%%T:1878
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $d = Get-Content 'data\dashboard-pin.json' -Raw | ConvertFrom-Json; Write-Host ('   PIN dashboard HP: ' + $d.pin) } catch { Write-Host '   PIN dashboard HP: lihat panel Buka di HP di dashboard' }"
+echo   Atau scan QR di dashboard: tombol "Buka di HP (QR)".
+echo   Jangan forward port 1878 ke internet.
+echo.
+echo Jendela CMD ini tertutup otomatis dalam 15 detik.
+echo Untuk berhenti, jalankan stop.bat
+timeout /t 15 /nobreak >nul
 exit /b
 
 :start_failed

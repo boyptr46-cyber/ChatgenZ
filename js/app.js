@@ -33,6 +33,7 @@
   const accountFiltersEl = document.getElementById("accountFilters");
   const waAccountsBtn = document.getElementById("waAccountsBtn");
   const waAccountsStatus = document.getElementById("waAccountsStatus");
+  const phoneAccessBtn = document.getElementById("phoneAccessBtn");
 
   let activeId = null;
   let activeChannel = "all"; // filter saluran: all/whatsapp/instagram/facebook/telegram/email/livechat
@@ -2384,6 +2385,72 @@
     }, 2000);
   }
   if (waAccountsBtn) waAccountsBtn.addEventListener("click", showWaAccounts);
+
+  // ---------- Buka di HP Android (LAN/Tailscale + QR + PIN) ----------
+  function showPhoneAccess() {
+    openModal("Buka di HP Android");
+    const wrap = document.createElement("div");
+    wrap.className = "phone-access";
+    wrap.textContent = "Memuat alamat akses…";
+    modalBody.appendChild(wrap);
+    fetch("__chatgenz/access-info", {
+      headers: { "X-ChatgenZ-Access": "1" }, cache: "no-store"
+    }).then(r => r.json()).then(data => {
+      wrap.innerHTML = "";
+      if (!data.ok) throw new Error(data.error || "Gagal memuat alamat akses.");
+      const intro = document.createElement("p");
+      intro.className = "phone-access-intro";
+      intro.textContent = "Scan barcode di bawah pakai kamera HP, dashboard langsung " +
+        "terbuka di browser HP. Pertama kali HP meminta PIN dashboard" +
+        (data.pin ? ": " + data.pin : " (lihat di PC)") +
+        ". Setelah itu HP tetap masuk 30 hari.";
+      wrap.appendChild(intro);
+      const labels = {
+        tailscale: "🌐 Tailscale — dari mana saja pakai data seluler",
+        lan: "🏠 WiFi yang sama dengan PC",
+        localhost: "💻 PC ini saja"
+      };
+      (data.addresses || []).filter(a => a.kind !== "localhost").forEach(addr => {
+        const card = document.createElement("div");
+        card.className = "phone-access-card";
+        const title = document.createElement("div");
+        title.className = "wa-account-name";
+        title.textContent = labels[addr.kind] || addr.kind;
+        const img = document.createElement("img");
+        img.className = "phone-access-qr";
+        img.alt = "QR alamat " + addr.url;
+        // QR dibuat server lokal; bila gagal, alamat teks tetap bisa diketik.
+        fetch("__chatgenz/access-qr?url=" + encodeURIComponent(addr.url), {
+          headers: { "X-ChatgenZ-Access": "1" }, cache: "no-store"
+        }).then(r => { if (!r.ok) throw new Error("qr"); return r.blob(); })
+          .then(blob => { img.src = URL.createObjectURL(blob); })
+          .catch(() => { img.remove(); });
+        const url = document.createElement("div");
+        url.className = "phone-access-url";
+        url.textContent = addr.url;
+        card.append(title, img, url);
+        wrap.appendChild(card);
+      });
+      if (!(data.addresses || []).some(a => a.kind !== "localhost")) {
+        const none = document.createElement("p");
+        none.textContent = "Alamat jaringan belum terdeteksi. Pastikan PC tersambung " +
+          "WiFi atau Tailscale aktif, lalu buka panel ini lagi.";
+        wrap.appendChild(none);
+      }
+      const guide = document.createElement("div");
+      guide.className = "phone-access-guide";
+      guide.innerHTML =
+        "<strong>Cara pakai data seluler (Tailscale, gratis):</strong>" +
+        "<ol><li>Pasang Tailscale di PC ini dan di HP Android.</li>" +
+        "<li>Login keduanya dengan akun yang sama, nyalakan Tailscale.</li>" +
+        "<li>Scan QR Tailscale di atas pakai HP, masukkan PIN.</li></ol>" +
+        "<p>Satu WiFi di rumah tidak perlu Tailscale, cukup scan QR WiFi. " +
+        "PC harus tetap menyala. Jangan forward port 1878 ke internet; " +
+        "PIN jangan dibagikan ke orang lain.</p>";
+      wrap.appendChild(guide);
+    }).catch(err => { wrap.textContent = err.message; });
+  }
+  if (phoneAccessBtn) phoneAccessBtn.addEventListener("click", showPhoneAccess);
 
   // Dua tab dashboard terbuka bersamaan tidak boleh saling menimpa:
   // tab yang menyimpan data terbaru memberi tahu tab lain lewat

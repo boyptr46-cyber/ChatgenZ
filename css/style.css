@@ -596,3 +596,24 @@ body { background: linear-gradient(135deg, #0b2536 0, #0e3a4d 220px, #dfe7ee 220
   font-size: 12.5px; color: var(--wa-muted); padding: 4px 0;
   border-bottom: 1px solid #e9edef; word-break: break-word;
 }
+
+/* ---------- Buka di HP Android (QR akses) ---------- */
+.phone-access-btn {
+  margin-top: 8px; width: 100%; padding: 10px 12px; border: none; cursor: pointer;
+  border-radius: 10px; background: #128c7e; color: #fff;
+  font-size: 13.5px; font-weight: 800; text-align: left;
+}
+.phone-access-btn:hover { background: #0e7568; }
+.phone-access-intro { line-height: 1.55; font-size: 14px; }
+.phone-access-card {
+  border: 1px solid var(--wa-border); border-radius: 14px;
+  padding: 14px 16px; margin-bottom: 12px; background: #fbfcfd; text-align: center;
+}
+.phone-access-card .wa-account-name { text-align: left; }
+.phone-access-qr { width: 240px; height: 240px; max-width: 80vw; background: #fff; }
+.phone-access-url { font-weight: 800; font-size: 15px; word-break: break-all; }
+.phone-access-guide { font-size: 13.5px; line-height: 1.6; }
+.phone-access-guide ol { margin: 6px 0; padding-left: 20px; }
+@media (max-width: 900px) {
+  .phone-access-btn { width: auto; margin-top: 0; white-space: nowrap; }
+}

@@ -13,12 +13,24 @@ Selain menyajikan file statis, server ini menyediakan endpoint khusus:
                               akun, QR, pesan masuk, dan balas pesan.
 
 Endpoint update hanya menerima permintaan dari halaman ChatgenZ sendiri
-(header khusus + Host/Origin localhost), jadi situs lain tidak bisa
-memicunya.
+(header khusus + Origin seasal), jadi situs lain tidak bisa memicunya.
+
+Akses HP Android (LAN/Tailscale): server mendengarkan 0.0.0.0:1878 agar
+bisa dibuka dari HP satu WiFi atau lewat Tailscale (data seluler).
+Akses dari PC ini sendiri (loopback) bebas PIN; akses dari perangkat
+lain wajib PIN dashboard (dibuat otomatis, tersimpan di
+data/dashboard-pin.json yang di-gitignore) lalu cookie sesi persisten.
+Jangan forward port 1878 ke internet — Tailscale adalah jalan masuknya.
+File statis hanya index/css/js; folder data/ (sesi WhatsApp) dan file
+server tidak pernah disajikan.
 """
 
+import hashlib
+import hmac
+import ipaddress
 import json
 import os
+import secrets
 import shutil
 import signal
 import socket
@@ -26,13 +38,15 @@ import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 import threading
 import time
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
-HOST = "127.0.0.1"
+HOST = "127.0.0.1"  # alamat internal (bridge WhatsApp, cek port)
+BIND_HOST = os.environ.get("CHATGENZ_BIND") or "0.0.0.0"  # LAN + Tailscale
 PORT = int(os.environ.get("CHATGENZ_PORT") or 1878)
 # Updater dijalankan dari salinan sementara di folder temp agar git bisa
 # menimpa server.py yang sedang berjalan (Windows mengunci file yang
@@ -46,6 +60,9 @@ IS_WINDOWS = os.name == "nt"
 WA_PORT = 1879
 WA_BRIDGE = os.path.join(BASE_DIR, "wa", "bridge.js")
 WA_PID_FILE = os.path.join(BASE_DIR, "data", "wa-bridge.pid")
+PIN_FILE = os.path.join(BASE_DIR, "data", "dashboard-pin.json")
+SESSION_COOKIE = "chatgenz_session"
+SESSION_MAX_AGE = 30 * 24 * 3600  # sesi HP persisten 30 hari
 
 
 def log(message):
@@ -54,6 +71,168 @@ def log(message):
             fh.write("[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), message))
     except OSError:
         pass
+
+
+# ---------- PIN dashboard & akses HP (LAN/Tailscale) ----------
+_pin_lock = threading.Lock()
+_pin_cache = None
+_login_attempts = {}  # ip -> [waktu gagal, ...]
+
+
+def dashboard_pin():
+    """PIN 6 digit dibuat sekali, disimpan lokal di data/ (gitignore).
+
+    File yang sama memegang rahasia penanda cookie sesi, jadi sesi HP
+    tetap sah setelah server restart/update. Ganti PIN: hapus file ini
+    lalu jalankan run.bat lagi (PIN baru dibuat, sesi lama gugur).
+    """
+    global _pin_cache
+    with _pin_lock:
+        if _pin_cache:
+            return _pin_cache
+        env_pin = (os.environ.get("CHATGENZ_PIN") or "").strip()
+        try:
+            with open(PIN_FILE, encoding="utf-8") as fh:
+                data = json.load(fh)
+            if data.get("pin") and data.get("secret"):
+                if env_pin:
+                    data["pin"] = env_pin
+                _pin_cache = data
+                return data
+        except (OSError, ValueError):
+            pass
+        data = {
+            "pin": env_pin or "%06d" % secrets.randbelow(1000000),
+            "secret": secrets.token_hex(32),
+        }
+        try:
+            os.makedirs(os.path.dirname(PIN_FILE), exist_ok=True)
+            with open(PIN_FILE, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+        except OSError:
+            pass
+        _pin_cache = data
+        return data
+
+
+def session_token():
+    secret = dashboard_pin()["secret"].encode("utf-8")
+    return hmac.new(secret, b"chatgenz-session-v1", hashlib.sha256).hexdigest()
+
+
+def access_addresses():
+    """Alamat akses dashboard: localhost, LAN, dan Tailscale (100.64/10)."""
+    found = []
+
+    def add(ip):
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return
+        if addr.version != 4 or addr.is_loopback or addr.is_link_local \
+                or addr.is_multicast or addr.is_unspecified:
+            return
+        if ip not in found:
+            found.append(ip)
+
+    # Tailscale CLI paling pasti bila terpasang.
+    tailscale = shutil.which("tailscale")
+    if tailscale:
+        try:
+            out = subprocess.run(
+                [tailscale, "ip", "-4"], stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, text=True, timeout=3,
+                **hidden_kwargs(),
+            ).stdout
+            for line in out.splitlines():
+                add(line.strip())
+        except Exception:
+            pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            add(info[4][0])
+    except OSError:
+        pass
+    try:  # alamat keluar utama (tanpa mengirim paket apa pun)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("8.8.8.8", 80))
+            add(sock.getsockname()[0])
+    except OSError:
+        pass
+
+    def kind(ip):
+        return "tailscale" if ipaddress.ip_address(ip) in ipaddress.ip_network("100.64.0.0/10") else "lan"
+
+    entries = [{"kind": "localhost", "url": "http://localhost:%d" % PORT}]
+    # Tailscale dulu: itu jalan masuk dari data seluler.
+    for ip in sorted(found, key=lambda x: 0 if kind(x) == "tailscale" else 1):
+        entries.append({"kind": kind(ip), "ip": ip, "url": "http://%s:%d" % (ip, PORT)})
+    return entries
+
+
+_qr_cache = {}
+
+
+def qr_svg(text):
+    """QR SVG dari paket node qrcode yang sudah ada untuk bridge WA."""
+    if text in _qr_cache:
+        return _qr_cache[text]
+    node = shutil.which("node")
+    module = os.path.join(BASE_DIR, "node_modules", "qrcode")
+    if not node or not os.path.isdir(module):
+        return None
+    script = (
+        "const QR=require(process.argv[1]);"
+        "QR.toString(process.argv[2],{type:'svg',margin:1,width:280},"
+        "(e,s)=>{if(e){process.exit(1)}process.stdout.write(s)});"
+    )
+    try:
+        out = subprocess.run(
+            [node, "-e", script, module, text], stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, timeout=10,
+            **hidden_kwargs(),
+        )
+        svg = out.stdout if out.returncode == 0 and "<svg" in out.stdout else None
+    except Exception:
+        svg = None
+    if svg:
+        _qr_cache[text] = svg
+    return svg
+
+
+LOGIN_PAGE = """<!DOCTYPE html>
+<html lang="id"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ChatgenZ — Masuk</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#0b141a;color:#e9edef;
+display:flex;min-height:100dvh;align-items:center;justify-content:center;margin:0}
+.card{background:#111b21;border-radius:16px;padding:28px 24px;width:min(88vw,340px);text-align:center}
+h1{font-size:20px;margin:0 0 6px}p{color:#8696a0;font-size:14px;line-height:1.5}
+input{width:100%;box-sizing:border-box;font-size:26px;letter-spacing:8px;text-align:center;
+padding:12px;border-radius:10px;border:1px solid #2a3942;background:#202c33;color:#e9edef}
+button{width:100%;margin-top:14px;padding:13px;border:0;border-radius:10px;
+background:#25d366;color:#07301b;font-size:16px;font-weight:800}
+#err{color:#f15c6d;min-height:20px;font-size:14px}
+</style></head><body>
+<form class="card" id="f"><h1>💬 ChatgenZ</h1>
+<p>Masukkan PIN dashboard. PIN tampil di jendela run.bat dan panel
+“Buka di HP” pada PC.</p>
+<input id="pin" inputmode="numeric" autocomplete="one-time-code"
+maxlength="6" placeholder="••••••" autofocus>
+<div id="err"></div><button type="submit">Masuk</button></form>
+<script>
+document.getElementById("f").addEventListener("submit",async e=>{
+e.preventDefault();
+const pin=document.getElementById("pin").value.trim();
+const r=await fetch("/__chatgenz/login",{method:"POST",
+headers:{"Content-Type":"application/json","X-ChatgenZ-Login":"1"},
+body:JSON.stringify({pin})});
+if(r.ok){location.reload();return;}
+const d=await r.json().catch(()=>({}));
+document.getElementById("err").textContent=d.error||"PIN salah.";
+});
+</script></body></html>"""
 
 
 def hidden_kwargs():
@@ -397,16 +576,80 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
 
+    def _is_loopback(self):
+        try:
+            return ipaddress.ip_address(self.client_address[0]).is_loopback
+        except (ValueError, IndexError):
+            return False
+
+    def _has_session(self):
+        cookie = self.headers.get("Cookie") or ""
+        for part in cookie.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == SESSION_COOKIE:
+                return hmac.compare_digest(value, session_token())
+        return False
+
+    def _authorized(self):
+        # PC ini sendiri bebas PIN; HP/perangkat lain wajib sesi PIN.
+        return self._is_loopback() or self._has_session()
+
     def _local_ok(self, header):
+        # Endpoint sensitif: header khusus (anti CSRF situs lain) +
+        # Origin seasal bila ada + loopback/sesi PIN.
         host = (self.headers.get("Host") or "").lower()
         origin = (self.headers.get("Origin") or "").lower()
-        allowed_hosts = {"localhost:%d" % PORT, "127.0.0.1:%d" % PORT}
-        allowed_origins = {"http://" + h for h in allowed_hosts}
         return (
             self.headers.get(header) == "1"
-            and host in allowed_hosts
-            and (not origin or origin in allowed_origins)
+            and self._authorized()
+            and bool(host)
+            and (not origin or origin == "http://" + host)
         )
+
+    def _send_login(self):
+        body = LOGIN_PAGE.encode("utf-8")
+        self.send_response(401)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _handle_login(self):
+        if self.headers.get("X-ChatgenZ-Login") != "1":
+            self.send_json(403, {"ok": False, "error": "forbidden"})
+            return
+        ip = self.client_address[0] if self.client_address else "?"
+        now = time.time()
+        attempts = [t for t in _login_attempts.get(ip, []) if now - t < 300]
+        if len(attempts) >= 5:
+            _login_attempts[ip] = attempts
+            self.send_json(429, {"ok": False,
+                                 "error": "Terlalu banyak PIN salah. Tunggu 5 menit."})
+            return
+        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            pin = str(json.loads(self.rfile.read(length) or b"{}").get("pin") or "")
+        except ValueError:
+            pin = ""
+        if not hmac.compare_digest(pin, dashboard_pin()["pin"]):
+            attempts.append(now)
+            _login_attempts[ip] = attempts
+            self.send_json(401, {"ok": False, "error": "PIN salah."})
+            return
+        _login_attempts.pop(ip, None)
+        body = json.dumps({"ok": True}).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header(
+            "Set-Cookie",
+            "%s=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax"
+            % (SESSION_COOKIE, session_token(), SESSION_MAX_AGE),
+        )
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
 
     def proxy_wa(self):
         """Teruskan /__chatgenz/wa/... ke jembatan WhatsApp lokal."""
@@ -447,29 +690,81 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(payload)
 
     def do_GET(self):
-        if self.path.split("?")[0].startswith("/__chatgenz/wa/"):
+        path = self.path.split("?")[0]
+        if path.startswith("/__chatgenz/wa/"):
             self.proxy_wa()
             return
-        if self.path.split("?")[0] == "/__chatgenz/ping":
+        if path == "/__chatgenz/ping":
+            if not self._authorized():
+                self.send_json(401, {"ok": False, "error": "PIN diperlukan"})
+                return
             local = git_head("HEAD")
             self.send_json(200, {
                 "ok": True, "app": "ChatgenZ", "bootId": BOOT_ID,
                 "version": local[:7] if local else None, "commit": local,
             })
             return
-        if self.path.split("?")[0] == "/__chatgenz/update-status":
+        if path == "/__chatgenz/update-status":
             if not self._local_ok("X-ChatgenZ-Update"):
                 self.send_json(403, {"ok": False, "error": "forbidden"})
                 return
             self.send_json(200, update_status())
             return
-        super().do_GET()
+        if path == "/__chatgenz/access-info":
+            if not self._local_ok("X-ChatgenZ-Access"):
+                self.send_json(403, {"ok": False, "error": "forbidden"})
+                return
+            self.send_json(200, {
+                "ok": True,
+                "addresses": access_addresses(),
+                # PIN hanya ditampilkan di PC ini sendiri.
+                "pin": dashboard_pin()["pin"] if self._is_loopback() else None,
+            })
+            return
+        if path == "/__chatgenz/access-qr":
+            if not self._local_ok("X-ChatgenZ-Access"):
+                self.send_json(403, {"ok": False, "error": "forbidden"})
+                return
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            url = (query.get("url") or [""])[0]
+            allowed = {e["url"] for e in access_addresses()}
+            svg = qr_svg(url) if url in allowed else None
+            if not svg:
+                self.send_json(404, {"ok": False, "error": "QR tidak tersedia"})
+                return
+            body = svg.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        # File statis: wajib PIN dari perangkat lain, dan hanya file
+        # aplikasi. Folder data/ (sesi WhatsApp), wa/, node_modules/,
+        # server.py, run.bat tidak pernah disajikan ke jaringan.
+        if not self._authorized():
+            self._send_login()
+            return
+        decoded = urllib.parse.unquote(path)
+        if decoded in ("/", "/index.html", "/favicon.ico") \
+                or decoded.startswith(("/css/", "/js/")):
+            super().do_GET()
+            return
+        self.send_json(404, {"ok": False, "error": "not found"})
+
+    def do_HEAD(self):
+        self.send_json(404, {"ok": False, "error": "not found"})
 
     def do_POST(self):
-        if self.path.split("?")[0].startswith("/__chatgenz/wa/"):
+        path = self.path.split("?")[0]
+        if path == "/__chatgenz/login":
+            self._handle_login()
+            return
+        if path.startswith("/__chatgenz/wa/"):
             self.proxy_wa()
             return
-        if self.path.split("?")[0] != "/__chatgenz/update":
+        if path != "/__chatgenz/update":
             self.send_json(404, {"ok": False, "error": "not found"})
             return
         if not self._local_ok("X-ChatgenZ-Update"):
@@ -505,9 +800,10 @@ def main():
             old_pid = 0
         apply_update(old_pid)
         return
+    dashboard_pin()  # buat PIN sekali agar run.bat bisa menampilkannya
     threading.Thread(target=start_wa_bridge, daemon=True).start()
     handler = partial(Handler, directory=BASE_DIR)
-    with ThreadingHTTPServer((HOST, PORT), handler) as httpd:
+    with ThreadingHTTPServer((BIND_HOST, PORT), handler) as httpd:
         httpd.daemon_threads = True
         httpd.serve_forever()
 

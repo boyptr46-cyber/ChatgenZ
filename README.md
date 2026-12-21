@@ -59,6 +59,16 @@ Bila identitas percakapan lama sudah tercampur, ada dua jalan pemulihan tanpa sc
 - **👁 Tampilkan semua (manual)** per akun: semua percakapan/pesan mentah yang diterima bridge ditampilkan apa adanya tanpa penyaringan dan tanpa penggabungan (alamat, nama, arah, waktu, cuplikan, keputusan tersimpan/dilewati). Tekan **✓ Pilih percakapan ini** pada percakapan yang benar dan beri nama kontaknya; pilihan manual tersimpan persisten di `data/wa-manual.json` sebagai penanda nama/alamat yang benar dan dipakai untuk tujuan balas percakapan itu. Semua percakapan personal dari akun terhubung tetap otomatis tampil di Inbox, terpisah per akun, tanpa harus memilih manual satu per satu; pilihan manual tidak menyembunyikan percakapan lain. Pilihan bisa dihapus dari panel akun.
 - **🧹 Bangun ulang inbox** per akun: riwayat lokal dan log mentah akun itu dibuang lalu socket disambung ulang dengan sesi login yang sama agar sinkronisasi WhatsApp membangun inbox bersih. Sesi login tidak dihapus. Risiko: pesan yang tidak dikirim ulang WhatsApp saat reconnect tidak kembali ke dashboard (tetap ada di HP), jadi pakai mode manual dulu bila percakapannya masih terlihat di sana.
 
+### Buka di HP Android (WiFi / data seluler via Tailscale)
+
+Server mendengarkan port 1878 di jaringan lokal dan Tailscale, jadi dashboard bisa dibuka dari HP Android. Di PC tidak perlu PIN; dari HP wajib **PIN dashboard** 6 digit yang dibuat otomatis sekali dan tersimpan di `data/dashboard-pin.json` (di-gitignore). PIN tampil di jendela `run.bat` dan panel **📱 Buka di HP (QR)** di dashboard. Setelah PIN benar, HP tetap masuk 30 hari (cookie sesi). PIN salah dibatasi 5 kali per 5 menit. Ganti PIN: hapus `data/dashboard-pin.json`, jalankan `run.bat` lagi (sesi HP lama gugur). Folder `data/` (sesi WhatsApp) dan file server tidak pernah disajikan ke jaringan; endpoint WhatsApp/update dari HP tetap wajib sesi PIN + header khusus.
+
+1. **Satu WiFi**: scan QR "WiFi yang sama" di panel 📱 Buka di HP (QR), atau ketik alamat LAN yang tampil di `run.bat`, lalu masukkan PIN.
+2. **Data seluler**: pasang **Tailscale** (gratis) di PC dan HP Android, login akun yang sama di keduanya, nyalakan, lalu scan QR Tailscale di panel itu dan masukkan PIN. PC harus tetap menyala.
+3. **Jangan forward port 1878 ke internet** dan jangan bagikan PIN; Tailscale adalah jalan masuk pribadinya.
+
+Tampilan Android responsif: daftar chat dan ruang chat bergantian dengan tombol kembali, filter akun dan panel Akun WhatsApp tetap terjangkau dari strip atas.
+
 Untuk menghentikan server dan jembatan WhatsApp tersembunyi itu, jalankan **`stop.bat`** — hanya proses di port 1878 dan 1879 yang ditutup, sesi login tidak dihapus.
 
 Update juga bisa dari dalam aplikasi: tombol "🔄 Cek update" mengecek GitHub tiap 15 detik (perbandingan commit, semua file) dan berubah kuning "⬆️ Update sekarang" bila ada versi baru. Klik tombol itu kapan saja — saat abu-abu ia mengecek saat itu juga lalu langsung update bila ada versi baru, saat kuning ia langsung update. Server menutup dirinya, menarik update dari GitHub, menyala lagi tersembunyi, dan halaman memuat ulang otomatis.
