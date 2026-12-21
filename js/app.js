@@ -690,6 +690,24 @@
         ticks.className = "ticks pending";
         ticks.textContent = " 🕐 Mengirim…";
         ticks.title = "Sedang mengirim";
+      } else if (contact.waJid) {
+        // Centang jujur mengikuti status WhatsApp: ✓ terkirim ke
+        // server, ✓✓ abu diterima HP orangnya, ✓✓ biru dibaca.
+        // Pesan lama tanpa status hanya ✓, tidak mengaku diterima.
+        const ds = msg.deliveryStatus;
+        if (ds === "read") {
+          ticks.className = "ticks read";
+          ticks.textContent = "✓✓";
+          ticks.title = "Dibaca";
+        } else if (ds === "delivered") {
+          ticks.className = "ticks";
+          ticks.textContent = "✓✓";
+          ticks.title = "Diterima";
+        } else {
+          ticks.className = "ticks";
+          ticks.textContent = "✓";
+          ticks.title = "Terkirim ke server WhatsApp, belum tentu diterima";
+        }
       } else {
         ticks.className = "ticks" + (msg.read ? " read" : "");
         ticks.textContent = "✓✓";
@@ -1489,8 +1507,18 @@
         const isNew = !existing;
         if (existing) {
           // Placeholder dekripsi yang kini terbaca: perbarui isinya.
-          if (existing.text !== m.text) {
-            existing.text = m.text;
+          // Status centang yang naik (terkirim/diterima/dibaca/gagal)
+          // juga diperbarui agar bubble tidak berbohong.
+          let touched = false;
+          if (existing.text !== m.text) { existing.text = m.text; touched = true; }
+          if (m.deliveryStatus && existing.deliveryStatus !== m.deliveryStatus) {
+            existing.deliveryStatus = m.deliveryStatus;
+            existing.read = m.deliveryStatus === "read";
+            existing.failed = m.deliveryStatus === "failed";
+            if (existing.failed) existing.failReason = "WhatsApp melaporkan pesan gagal terkirim.";
+            touched = true;
+          }
+          if (touched) {
             changed = true;
             if (contact.id === activeId) activeChanged = true;
           } else {
@@ -1504,7 +1532,11 @@
             time: waTimeLabel(m.timestamp),
             date: waDateLabel(m.timestamp),
             ts: m.timestamp,
-            read: false
+            read: m.deliveryStatus === "read",
+            deliveryStatus: m.deliveryStatus || null,
+            failed: m.deliveryStatus === "failed",
+            failReason: m.deliveryStatus === "failed"
+              ? "WhatsApp melaporkan pesan gagal terkirim." : undefined
           });
           contact.messages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
           changed = true;

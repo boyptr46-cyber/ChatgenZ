@@ -20,7 +20,9 @@ const path = require("path");
 
 const HOST = "127.0.0.1";
 const PORT = 1879;
-const BRIDGE_VERSION = 3;
+const BRIDGE_VERSION = 4;
+const SEND_TIMEOUT_MS = 30000; // batas menunggu konfirmasi server WA
+const SEND_READY_WAIT_MS = 12000; // batas menunggu socket reconnect
 const BASE_DIR = path.join(__dirname, "..");
 // Env hanya untuk uji terisolasi; pemakaian normal selalu folder data/.
 const DATA_DIR = process.env.CHATGENZ_DATA_DIR || path.join(BASE_DIR, "data");
@@ -168,6 +170,19 @@ function recordMessage(msg) {
     }
     if (aliasChanged || upgraded) saveHistory();
     if (upgraded) existing.seq = ++history.seq;
+    // Alamat asli percakapan (remoteJid pesan terakhir) dan status
+    // pengiriman ikut digabung: echo pesan sendiri dari messages.upsert
+    // tidak boleh menghapus status yang sudah dicatat saat kirim.
+    if (msg.remoteJid && existing.remoteJid !== msg.remoteJid) {
+      existing.remoteJid = msg.remoteJid;
+    }
+    if (msg.deliveryStatus &&
+        deliveryRank(msg.deliveryStatus) > deliveryRank(existing.deliveryStatus)) {
+      existing.deliveryStatus = msg.deliveryStatus;
+      existing.seq = ++history.seq;
+      saveHistory();
+      return existing;
+    }
     // Placeholder dekripsi yang kemudian terbaca: perbarui isinya dan
     // naikkan seq agar polling dashboard mengambil versi aslinya.
     if (existing.text === PLACEHOLDER_TEXT && msg.text !== PLACEHOLDER_TEXT) {
@@ -343,7 +358,189 @@ function resolveKnownConversation(acc, rawJid) {
   }));
   // Tujuan kirim: utamakan JID nomor telepon, selain itu alamat tersimpan.
   const pn = [...all].find(a => a.endsWith("@s.whatsapp.net"));
-  return { jid: pn || normalizeJid(matched[matched.length - 1].jid) || target, aliases: [...all] };
+  return {
+    jid: pn || normalizeJid(matched[matched.length - 1].jid) || target,
+    aliases: [...all],
+    matched
+  };
+}
+// Status pengiriman jujur dari WhatsApp (WAMessageStatus):
+// 0 ERROR, 1 PENDING, 2 SERVER_ACK, 3 DELIVERY_ACK, 4 READ, 5 PLAYED.
+// Centang di dashboard hanya boleh naik mengikuti status ini.
+const DELIVERY_RANK = { failed: 0, pending: 1, sent: 2, delivered: 3, read: 4 };
+function deliveryRank(status) {
+  return DELIVERY_RANK[status] || 0;
+}
+function deliveryStatusOf(waStatus) {
+  switch (Number(waStatus)) {
+    case 0: return "failed";
+    case 1: return "pending";
+    case 2: return "sent";
+    case 3: return "delivered";
+    case 4: case 5: return "read";
+    default: return null;
+  }
+}
+// Nomor telepon JID yang masuk akal: 7-15 digit, tidak diawali 0.
+// Alamat @lid yang digitnya panjang bukan nomor telepon; bila alias
+// "nomor" tidak masuk akal, jangan kirim ke tebakan itu.
+function plausiblePnJid(jid) {
+  if (!jid || !jid.endsWith("@s.whatsapp.net")) return false;
+  const user = jid.split("@")[0];
+  return /^[1-9]\d{6,14}$/.test(user);
+}
+// Tujuan kirim yang benar: alamat asli percakapan ini (remoteJid pesan
+// terakhir yang masuk/tersimpan). Di era LID, percakapan bisa beralamat
+// @lid dan mengirim ke JID nomor hasil pemetaan bisa tidak sampai ke
+// orangnya meski sendMessage tidak error; sebaliknya percakapan nomor
+// dikirim ke nomornya. Riwayat lama tanpa remoteJid: utamakan nomor
+// yang masuk akal, selain itu alamat tersimpan.
+function chooseSendJid(known, matched) {
+  const aliases = (known && known.aliases) || [];
+  const sorted = (matched || []).slice().sort((a, b) => (b.seq || 0) - (a.seq || 0));
+  const lastIncoming = sorted.find(m => !m.fromMe && m.remoteJid);
+  const lastAny = sorted.find(m => m.remoteJid);
+  const preferred = normalizeJid((lastIncoming || lastAny || {}).remoteJid);
+  if (preferred && isPersonalJid(preferred) &&
+      (preferred.endsWith("@lid") || plausiblePnJid(preferred))) {
+    return preferred;
+  }
+  const pn = aliases.find(plausiblePnJid);
+  if (pn) return pn;
+  const lid = aliases.find(a => a.endsWith("@lid"));
+  return lid || (known && known.jid) || preferred || null;
+}
+function socketReady(acc) {
+  if (!acc || !acc.sock || acc.status !== "terhubung") return false;
+  const ws = acc.sock.ws;
+  // readyState 1 = OPEN. Socket yang sedang reconnect tidak boleh
+  // mengaku terkirim; Baileys bisa mengantre diam-diam lalu hilang.
+  if (ws && typeof ws.readyState === "number" && ws.readyState !== 1) return false;
+  return true;
+}
+async function waitForReady(acc, timeoutMs) {
+  const deadline = Date.now() + (timeoutMs ?? SEND_READY_WAIT_MS);
+  while (!socketReady(acc)) {
+    if (acc.manualStop || acc.status === "belum-login" || acc.status === "menunggu-qr") return false;
+    if (Date.now() >= deadline) return false;
+    await new Promise(r => setTimeout(r, 400));
+  }
+  return true;
+}
+class SendError extends Error {
+  constructor(message, httpCode, code) {
+    super(message);
+    this.httpCode = httpCode;
+    this.code = code;
+  }
+}
+// Satu-satunya jalur kirim. Mengembalikan pesan tersimpan berstatus
+// "sent" hanya bila Baileys mengembalikan message id; semua kegagalan
+// dilempar sebagai SendError agar bubble tampil ⚠, bukan centang.
+async function sendWaMessage(acc, rawJid, text) {
+  // Pulihkan pemetaan LID<->nomor dari store Baileys bila ada.
+  try {
+    const store = acc.sock && acc.sock.signalRepository &&
+      acc.sock.signalRepository.lidMapping;
+    const target = normalizeJid(rawJid);
+    if (store && target && target.endsWith("@lid") && store.getPNForLID) {
+      const pn = await store.getPNForLID(target);
+      if (pn) acc.lidToPn[target] = normalizeJid(
+        String(pn).includes("@") ? pn : pn + "@s.whatsapp.net");
+    } else if (store && target && target.endsWith("@s.whatsapp.net") && store.getLIDForPN) {
+      const lid = await store.getLIDForPN(target);
+      if (lid) acc.lidToPn[normalizeJid(
+        String(lid).includes("@") ? lid : lid + "@lid")] = target;
+    }
+  } catch (e) { /* pemetaan tambahan saja, guard tetap jalan */ }
+
+  // Hanya membalas percakapan yang sudah tersimpan untuk akun ini
+  // (masuk, history sync, atau pesan sendiri dari HP) — tidak ada
+  // kirim ke nomor baru, tidak ada broadcast/massal.
+  const known = resolveKnownConversation(acc, rawJid);
+  if (!known) {
+    logDiag("send-rejected-unknown", { account: acc.id, jid: maskJid(rawJid) });
+    throw new SendError(
+      "Hanya bisa membalas percakapan yang sudah masuk ke akun ini.", 403, "unknown-conversation");
+  }
+  const jid = chooseSendJid(known, known.matched);
+  const destType = jid && jid.endsWith("@lid") ? "lid" : "pn";
+
+  if (!await waitForReady(acc)) {
+    logDiag("send-not-ready", { account: acc.id, destType, status: acc.status });
+    throw new SendError(
+      "Akun " + acc.name + " belum terhubung/sedang menyambung ulang. " +
+      "Tunggu status Terhubung, lalu kirim lagi.", 409, "not-ready");
+  }
+
+  let sent;
+  try {
+    sent = await Promise.race([
+      acc.sock.sendMessage(jid, { text }),
+      new Promise((_, reject) => {
+        const timer = setTimeout(() => reject(new SendError(
+          "Tidak ada konfirmasi dari server WhatsApp dalam " +
+          Math.round(SEND_TIMEOUT_MS / 1000) + " detik. Cek WhatsApp di HP " +
+          "sebelum kirim ulang agar tidak dobel.", 504, "send-timeout")), SEND_TIMEOUT_MS);
+        if (timer.unref) timer.unref();
+      })
+    ]);
+  } catch (e) {
+    logDiag("send-failed", {
+      account: acc.id, destType, jid: maskJid(jid),
+      code: e.code || (e.output && e.output.statusCode) || null,
+      error: String(e && e.message || e).slice(0, 160)
+    });
+    if (e instanceof SendError) throw e;
+    throw new SendError(
+      "WhatsApp menolak pengiriman: " + String(e && e.message || e), 502, "send-rejected");
+  }
+  const sentId = sent && sent.key && sent.key.id;
+  if (!sentId) {
+    logDiag("send-no-id", { account: acc.id, destType, jid: maskJid(jid) });
+    throw new SendError(
+      "Server WhatsApp tidak memberi tanda terima pesan. Cek WhatsApp di HP sebelum kirim ulang.",
+      502, "send-no-id");
+  }
+  const recorded = recordMessage({
+    id: String(sentId),
+    accountId: acc.id,
+    accountName: acc.name,
+    jid,
+    remoteJid: jid,
+    aliases: known.aliases,
+    fromMe: true,
+    text,
+    timestamp: Date.now(),
+    pushName: null,
+    deliveryStatus: "sent"
+  }) || seenIds.get(acc.id + ":" + sentId);
+  if (recorded && !recorded.deliveryStatus) recorded.deliveryStatus = "sent";
+  logDiag("send-ok", { account: acc.id, destType, jid: maskJid(jid) });
+  return recorded;
+}
+// Event messages.update: status centang naik (terkirim -> diterima ->
+// dibaca) atau gagal. Perbarui pesan tersimpan dan naikkan seq agar
+// polling dashboard mengambil status terbarunya.
+function applyMessageUpdates(accountId, updates) {
+  let changed = 0;
+  (updates || []).forEach(u => {
+    try {
+      if (!u || !u.key || !u.key.id || !u.update) return;
+      const status = deliveryStatusOf(u.update.status);
+      if (!status) return;
+      const existing = seenIds.get(accountId + ":" + u.key.id);
+      if (!existing) return;
+      if (status === "failed" || deliveryRank(status) > deliveryRank(existing.deliveryStatus)) {
+        existing.deliveryStatus = status;
+        existing.seq = ++history.seq;
+        changed++;
+        logDiag("delivery-status", { account: accountId, status });
+      }
+    } catch (e) { /* satu update rusak tidak boleh menjatuhkan bridge */ }
+  });
+  if (changed) saveHistory();
+  return changed;
 }
 function isPersonalJid(jid) {
   return !!jid && (jid.endsWith("@s.whatsapp.net") || jid.endsWith("@lid"));
@@ -397,11 +594,15 @@ function handleWaMessage(accountId, msg, source) {
     accountId,
     accountName: acc.name,
     jid,
+    // Alamat asli percakapan ini di WhatsApp (bisa @lid atau nomor).
+    // Inilah tujuan kirim yang terbukti, bukan hasil pemetaan.
+    remoteJid: normalizeJid(msg.key.remoteJid),
     aliases: jidAliases(acc, msg.key, jid),
     fromMe: !!msg.key.fromMe,
     text,
     timestamp: ts,
-    pushName: msg.key.fromMe ? null : pushName
+    pushName: msg.key.fromMe ? null : pushName,
+    deliveryStatus: msg.key.fromMe ? deliveryStatusOf(msg.status) : null
   });
   if (recorded) {
     if (source === "history") acc.stats.imported++;
@@ -570,6 +771,11 @@ async function connectAccount(accountId) {
     } catch (e) {
       logDiag("history-error", { account: accountId, error: String(e && e.message || e) });
     }
+  });
+
+  // Status centang pesan keluar: terkirim/diterima/dibaca/gagal.
+  sock.ev.on("messages.update", updates => {
+    try { applyMessageUpdates(accountId, updates); } catch (e) { /* abaikan */ }
   });
 
   sock.ev.on("contacts.upsert", contacts => rememberContacts(acc, contacts));
@@ -747,56 +953,14 @@ const server = http.createServer(async (req, res) => {
       if (!acc || !body.jid || !text) {
         return sendJson(res, 400, { ok: false, error: "accountId, jid, dan text wajib diisi" });
       }
-      // Pulihkan pemetaan LID<->nomor dari store Baileys bila ada:
-      // dashboard lama bisa memegang @lid sementara riwayat tersimpan
-      // sebagai nomor (atau sebaliknya) dan pemetaan di memori hilang
-      // saat bridge restart. Tanpa ini guard menolak percakapan asli.
       try {
-        const store = acc.sock && acc.sock.signalRepository &&
-          acc.sock.signalRepository.lidMapping;
-        const target = normalizeJid(body.jid);
-        if (store && target && target.endsWith("@lid") && store.getPNForLID) {
-          const pn = await store.getPNForLID(target);
-          if (pn) acc.lidToPn[target] = normalizeJid(
-            String(pn).includes("@") ? pn : pn + "@s.whatsapp.net");
-        } else if (store && target && target.endsWith("@s.whatsapp.net") && store.getLIDForPN) {
-          const lid = await store.getLIDForPN(target);
-          if (lid) acc.lidToPn[normalizeJid(
-            String(lid).includes("@") ? lid : lid + "@lid")] = target;
-        }
-      } catch (e) { /* pemetaan tambahan saja, guard tetap jalan */ }
-      // Hanya membalas percakapan yang sudah tersimpan untuk akun ini
-      // (masuk, history sync, atau pesan sendiri dari HP) — tidak ada
-      // kirim ke nomor baru, tidak ada broadcast/massal. Alamat LID,
-      // nomor, @c.us, dan suffix perangkat dianggap percakapan sama.
-      const known = resolveKnownConversation(acc, body.jid);
-      if (!known) {
-        logDiag("send-rejected-unknown", { account: acc.id, jid: maskJid(body.jid) });
-        return sendJson(res, 403, {
-          ok: false,
-          error: "Hanya bisa membalas percakapan yang sudah masuk ke akun ini."
+        const recorded = await sendWaMessage(acc, body.jid, text);
+        return sendJson(res, 200, { ok: true, message: recorded, seq: history.seq });
+      } catch (e) {
+        return sendJson(res, e.httpCode || 502, {
+          ok: false, error: String(e && e.message || e), code: e.code || "send-failed"
         });
       }
-      const jid = known.jid;
-      if (!acc.sock || acc.status !== "terhubung") {
-        return sendJson(res, 409, {
-          ok: false,
-          error: "Akun " + acc.name + " belum terhubung. Buka panel Akun WhatsApp dan scan QR dulu."
-        });
-      }
-      const sent = await acc.sock.sendMessage(jid, { text });
-      const recorded = recordMessage({
-        id: String((sent && sent.key && sent.key.id) || ("local-" + Date.now())),
-        accountId: acc.id,
-        accountName: acc.name,
-        jid,
-        aliases: known.aliases,
-        fromMe: true,
-        text,
-        timestamp: Date.now(),
-        pushName: null
-      });
-      return sendJson(res, 200, { ok: true, message: recorded, seq: history.seq });
     }
     return sendJson(res, 404, { ok: false, error: "not found" });
   } catch (e) {
@@ -825,5 +989,7 @@ module.exports = {
   extractText, unwrapMessage, canonicalJid, normalizeJid, jidAliases,
   resolveKnownConversation, isPersonalJid, timestampMs,
   handleWaMessage, rememberContacts, recordMessage, publicAccount,
+  sendWaMessage, chooseSendJid, plausiblePnJid, socketReady,
+  deliveryStatusOf, applyMessageUpdates, SendError,
   state, history, server, PLACEHOLDER_TEXT, BRIDGE_VERSION
 };
