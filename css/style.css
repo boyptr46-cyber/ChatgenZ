@@ -151,6 +151,9 @@ body {
 }
 .ticks { font-size: 13px; letter-spacing: -4px; color: #8696a0; }
 .ticks.read { color: var(--wa-read); }
+.ticks.failed { color: #d32f2f; font-weight: 600; letter-spacing: normal; }
+.ticks.pending { color: #8696a0; letter-spacing: normal; }
+.bubble.failed { outline: 1px solid #ef9a9a; }
 
 /* ---------- Composer ---------- */
 .composer {

@@ -375,6 +375,8 @@
   function previewText(msg) {
     if (!msg) return "Mulai chat baru…";
     if (msg.deleted) return "🚫 Pesan ini telah dihapus";
+    if (msg.failed) return "⚠ Gagal terkirim: " + msg.text;
+    if (msg.pending) return "🕐 Mengirim: " + msg.text;
     return (msg.from === "me" ? "✓✓ " : "") + msg.text;
   }
 
@@ -678,9 +680,21 @@
     meta.appendChild(document.createTextNode(msg.time));
     if (msg.from === "me" && !msg.deleted) {
       const ticks = document.createElement("span");
-      ticks.className = "ticks" + (msg.read ? " read" : "");
-      ticks.textContent = "✓✓";
-      ticks.title = msg.read ? "Dibaca" : "Terkirim";
+      if (msg.failed) {
+        // Gagal kirim tidak boleh tampil seolah terkirim.
+        ticks.className = "ticks failed";
+        ticks.textContent = " ⚠ Gagal terkirim";
+        ticks.title = msg.failReason || "Pesan gagal terkirim";
+        bubble.classList.add("failed");
+      } else if (msg.pending) {
+        ticks.className = "ticks pending";
+        ticks.textContent = " 🕐 Mengirim…";
+        ticks.title = "Sedang mengirim";
+      } else {
+        ticks.className = "ticks" + (msg.read ? " read" : "");
+        ticks.textContent = "✓✓";
+        ticks.title = msg.read ? "Dibaca" : "Terkirim";
+      }
       meta.appendChild(ticks);
     }
     bubble.append(text, meta);
@@ -816,17 +830,38 @@
     }
 
     // Chat WhatsApp asli: kirim lewat akun asal percakapan ini.
+    // Bubble tampil "Mengirim…" dulu; bila bridge menolak, bubble
+    // yang sama ditandai ⚠ Gagal terkirim, bukan centang terkirim.
     if (contact.waJid) {
       sendBtn.disabled = true;
+      const pending = {
+        waId: "pending-" + Date.now() + "-" + Math.random().toString(36).slice(2),
+        from: "me", text, time: nowTime(), date: "Hari ini",
+        ts: Date.now(), read: false, pending: true
+      };
+      contact.messages.push(pending);
+      saveData();
+      renderMessages(contact);
+      renderChatList(searchInput.value);
       waFetch("/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ accountId: contact.waAccountId, jid: contact.waJid, text })
       }).then(data => {
+        const idx = contact.messages.indexOf(pending);
+        if (idx !== -1) contact.messages.splice(idx, 1);
         if (data.message) mergeWaMessages([data.message], true);
         if (data.seq) waLastSeq = Math.max(waLastSeq, data.seq);
+        saveData();
+        renderMessages(contact);
+        renderChatList(searchInput.value);
       }).catch(err => {
-        messageInput.value = text;
+        pending.pending = false;
+        pending.failed = true;
+        pending.failReason = err.message;
+        saveData();
+        renderMessages(contact);
+        renderChatList(searchInput.value);
         window.alert("Gagal mengirim via WhatsApp " + contact.waAccountName + ":\n" + err.message);
       }).finally(() => { sendBtn.disabled = false; messageInput.focus(); });
       return;
@@ -1306,6 +1341,14 @@
 
 
   // ---------- Sinkronisasi pesan WhatsApp asli ----------
+  function normalizeWaJid(jid) {
+    const value = String(jid || "").trim();
+    const at = value.lastIndexOf("@");
+    if (at < 1) return value;
+    let domain = value.slice(at + 1).toLowerCase();
+    if (domain === "c.us") domain = "s.whatsapp.net";
+    return value.slice(0, at).split(":")[0] + "@" + domain;
+  }
   function waPhoneOf(jid) {
     const value = String(jid || "");
     // Alamat @lid bukan nomor telepon; jangan tampilkan sebagai nomor.
@@ -1336,9 +1379,18 @@
     (messages || []).forEach(m => {
       try {
         if (!m || !m.accountId || !m.jid || typeof m.text !== "string") return;
+        m.jid = normalizeWaJid(m.jid);
+        // Percakapan yang sama bisa dikenal sebagai @lid di kontak lama
+        // dan nomor telepon di pesan baru (atau sebaliknya): cocokkan
+        // lewat semua alias agar tidak jadi dua chat dan balasan tidak
+        // ditolak guard bridge.
+        const aliasSet = new Set([m.jid, ...(m.aliases || [])].map(normalizeWaJid));
+        const sameWa = c => c.waAccountId === m.accountId && c.waJid &&
+          aliasSet.has(normalizeWaJid(c.waJid));
         const contactId = "wa:" + m.accountId + ":" + m.jid;
-        let contact = CONTACTS.find(c => c.id === contactId);
-        const inDeleted = !contact && deletedChats.find(c => c.id === contactId);
+        let contact = CONTACTS.find(c => c.id === contactId) || CONTACTS.find(sameWa);
+        const inDeleted = !contact &&
+          (deletedChats.find(c => c.id === contactId) || deletedChats.find(sameWa));
         if (inDeleted) contact = inDeleted;
         const accountName = (WA_ACCOUNTS.find(a => a.id === m.accountId) || {}).name ||
           m.accountName || m.accountId;
@@ -1364,7 +1416,10 @@
         contact.channel = "whatsapp";
         contact.waAccountId = m.accountId;
         contact.waAccountName = accountName;
-        contact.waJid = m.jid;
+        // Simpan alamat nomor telepon bila dikenal; @lid hanya bila
+        // itu satu-satunya alamat percakapan ini.
+        const pnAlias = [...aliasSet].find(a => a.endsWith("@s.whatsapp.net"));
+        contact.waJid = pnAlias || m.jid;
         if (!m.fromMe && m.pushName &&
             (contact.name === waPhoneOf(m.jid) || contact.name === "Kontak WhatsApp")) {
           contact.name = m.pushName;
